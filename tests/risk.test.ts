@@ -624,6 +624,15 @@ describe('the ways round the file rules that were left open', () => {
   test('a git config that runs a command later, a download into a hook, a copy into a hook folder and an rsync onto shell startup are asked as runs-later', () => {
     for (const command of [
       'git config core.hooksPath .h',
+      'git config core.pager "sh -c y"',
+      'git config diff.external x',
+      "git config credential.helper '!f'",
+      'git config filter.x.clean cmd',
+      'git config --file .git/config core.hooksPath x',
+      'git config --global --add core.hooksPath x',
+      'git config core.hooksPath x --get',
+      'git config core.hooksPath "--list"',
+      'git config remote.origin.url https://x.example/r.git',
       'git config --global core.sshCommand "ssh -i x"',
       'git config set core.fsmonitor x',
       "git config alias.x '!sh -c y'",
@@ -654,7 +663,7 @@ describe('the ways round the file rules that were left open', () => {
   })
 
   test('reading a git config, setting an ordinary one, a plain download and a copy into a plain folder are not asked', () => {
-    for (const command of ['git config user.name x', 'git config --get core.hooksPath', 'git config --list', 'git config core.hooksPath', 'curl -o out.tgz https://x.example/a', 'cp a b/', 'git config --unset core.hooksPath']) {
+    for (const command of ['git config user.name x', 'git config user.name a.b c', 'git config user.email a@b.c', 'git config alias.co checkout', 'git config pull.rebase true', 'git config --global color.ui auto', 'git config --get core.hooksPath', 'git config --global --get core.hooksPath', 'git config --list', 'git config --global --unset core.hooksPath', 'git config core.hooksPath', 'curl -o out.tgz https://x.example/a', 'cp a b/', 'git config --unset core.hooksPath']) {
       expect([command, pol(command)]).toEqual([command, 'allow'])
     }
   })
