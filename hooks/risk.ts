@@ -31,17 +31,22 @@ const CMD = String.raw`(?:^|[;&|(\`]\s*|\b(?:sudo|exec|nohup|time|env)\s+(?:-\S+
 // The files that run commands later, as a shell command names them, and the CI workflows.
 const SHELL_STARTUP = 'bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc'
 const RUNS_LATER = String.raw`(?<![\w.-])(?:\.git\/hooks\/(?![\w.-]*\.sample\b)[\w.-]+|\.claude\/settings(?:\.local)?\.json|\.mcp\.json|\.git\/config|\.(?:${SHELL_STARTUP})|\.config\/fish\/(?:config\.fish|conf\.d\/[\w.-]+))(?=$|[\s;&|)"'])`
-// An rsync is a dry run only when its first argument says so: -n among flags that take no value, --dry-run or --list-only. Anywhere later the
+// An rsync is a dry run only when its first argument says so: -n among flags that take no value, or --dry-run. Anywhere later the
 // word may be the value of an option (--exclude -n, -ae -n, --log-file-format -n) and rsync's own option grammar is not walked here, so a
 // dry run that names the flag later (`rsync -a -n --delete`) is still blocked: put the flag first.
-const RSYNC_DRY_RUN = String.raw`(?:-(?!-)[aAcCdDgHhiIklLmOopPqrRStuvWxXzy]*n[aAcCdDgHhiIklLmOopPqrRStuvWxXzy]*|--dry-run|--list-only)(?=\s|$)`
+const RSYNC_DRY_RUN = String.raw`(?:-(?!-)[aAcCdDgHhiIklLmOopPqrRStuvWxXzy]*n[aAcCdDgHhiIklLmOopPqrRStuvWxXzy]*|--dry-run)(?=\s|$)`
 // `git config <key> <value>` writes a setting, and many keys name a program git runs later (core.hooksPath, core.fsmonitor, core.sshCommand,
-// core.pager, diff.external, credential.helper, filter.*, gpg.program, alias.x=!cmd ...). So any write is asked, except keys of a short list of
-// ordinary ones and an alias that is not a shell command. A read (--get, --list, --unset ...) is let through only when its flag comes before the key:
-// later in the command the word could be a value.
-const GIT_CONFIG_OPT = String.raw`(?:(?:--file|-f|--blob|--type|-t|--default|--comment)\s+\S+\s+|-{1,2}[\w-]+\s+)`
-const GIT_CONFIG_READ = String.raw`(?:--get(?:-all|-regexp|-urlmatch)?|--list|-l|--show-origin|--unset(?:-all)?)`
-const GIT_CONFIG_INERT = String.raw`(?:user\.(?:name|email|signingkey)|init\.defaultbranch|pull\.(?:rebase|ff)|push\.(?:default|autosetupremote)|color\.[\w.-]+|core\.(?:autocrlf|filemode|ignorecase|safecrlf|longpaths|quotepath|whitespace)|merge\.(?:ff|conflictstyle)|rebase\.autostash|fetch\.prune|branch\.[\w.-]+\.(?:remote|merge|rebase)|diff\.(?:renames|algorithm)|(?:commit|tag)\.gpgsign)\s`
+// core.pager, diff.external, credential.helper, filter.*, gpg.program, alias.x=!cmd ...), and quoting, `-fFILE`, `--opt=value` and the like
+// hide what is being set. So the rule runs the other way round: a `git config` is asked unless it is exactly one of a few safe shapes,
+// each word bare or plainly quoted, with no `$`, backtick or backslash: an optional scope, then a read (--get, --list, --unset ...) or a key
+// with no value, or a key of a short list of ordinary ones (user.*, color.*, pull.* ...) with one value, or an alias that is not a shell command.
+const GIT_CONFIG_SCOPE = String.raw`(?:(?:--global|--local|--system|--worktree)\s+)`
+const GIT_CONFIG_KEY = String.raw`[\w-]+(?:\.[\w-]+)+`
+const GIT_CONFIG_READ = String.raw`(?:--get(?:-all|-regexp)?|--list|-l|--show-origin|--unset(?:-all)?)`
+const GIT_CONFIG_INERT = String.raw`(?:user\.(?:name|email|signingkey)|init\.defaultbranch|pull\.(?:rebase|ff)|push\.(?:default|autosetupremote)|color\.[\w.-]+|core\.(?:autocrlf|filemode|ignorecase|safecrlf|longpaths|quotepath|whitespace)|merge\.(?:ff|conflictstyle)|rebase\.autostash|fetch\.prune|branch\.[\w.-]+\.(?:remote|merge|rebase)|diff\.(?:renames|algorithm)|(?:commit|tag)\.gpgsign)`
+const GIT_CONFIG_VALUE = String.raw`(?:"[^"$\x60\\]*"|'[^']*'|[^\s"'\\$\x60;&|-][^\s"'\\$\x60;&|]*)`
+const GIT_CONFIG_PLAIN_VALUE = String.raw`(?:"(?!!)[^"$\x60\\]*"|'(?!!)[^']*'|[^\s"'!\\$\x60;&|-][^\s"'\\$\x60;&|]*)`
+const GIT_CONFIG_SAFE = String.raw`(?:\s+${GIT_CONFIG_SCOPE}?(?:${GIT_CONFIG_READ}(?:\s+${GIT_CONFIG_KEY})?|${GIT_CONFIG_KEY}|${GIT_CONFIG_INERT}\s+${GIT_CONFIG_VALUE}|alias\.[\w.-]+\s+${GIT_CONFIG_PLAIN_VALUE}))?\s*(?:$|[;&|)])`
 const RUNS_LATER_DIR = String.raw`(?<![\w.-])(?:\.git\/hooks|\.config\/fish\/conf\.d)\/?(?=$|[\s;&|)"'])`
 const CI_WORKFLOW_DIR = String.raw`(?<![\w.-])\.github\/workflows\/?(?=$|[\s;&|)"'])`
 // A download written straight into a path: curl -o|-O|--output, wget -O|-P|--output-document.
@@ -174,7 +179,7 @@ const BASH_RULES: readonly Rule[] = [
     risk: 'medium',
     policy: 'ask',
     pattern: re(
-      String.raw`(?:>|\btee\b|\bsed\b(?=[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place))|\bperl\s+-[a-zA-Z]*i|\bchmod\b)[^;&|\n]*${RUNS_LATER}|(?<![\w.-])(?:cp|mv|ln|install|rsync)\s[^;&|\n]*\s\S*(?:${RUNS_LATER}|${RUNS_LATER_DIR})\s*(?:$|[;&|)])|(?<![\w.-])(?:cp|mv|ln|install)\s(?:[^;&|\n]*\s)?(?:-t\s*|--target-directory[=\s])\S*${RUNS_LATER_DIR}|${DOWNLOAD_TO}(?:${RUNS_LATER}|${RUNS_LATER_DIR})|${GIT}config\s+(?!${GIT_CONFIG_OPT}*${GIT_CONFIG_READ}(?=\s|$))${GIT_CONFIG_OPT}*(?:set\s+)?${GIT_CONFIG_OPT}*(?!${GIT_CONFIG_INERT})(?!alias\.[\w.-]+\s+["']?[^!\s"'])[\w.-]*\.[\w.-]+\s+\S`,
+      String.raw`(?:>|\btee\b|\bsed\b(?=[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place))|\bperl\s+-[a-zA-Z]*i|\bchmod\b)[^;&|\n]*${RUNS_LATER}|(?<![\w.-])(?:cp|mv|ln|install|rsync)\s[^;&|\n]*\s\S*(?:${RUNS_LATER}|${RUNS_LATER_DIR})\s*(?:$|[;&|)])|(?<![\w.-])(?:cp|mv|ln|install)\s(?:[^;&|\n]*\s)?(?:-t\s*|--target-directory[=\s])\S*${RUNS_LATER_DIR}|${DOWNLOAD_TO}(?:${RUNS_LATER}|${RUNS_LATER_DIR})|${GIT}config(?=\s|$)(?!${GIT_CONFIG_SAFE})`,
       'i',
     ),
     reason: 'writes a file that runs commands later (git hook, git config, Claude Code settings, MCP servers, shell startup)',

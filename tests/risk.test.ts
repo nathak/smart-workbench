@@ -631,6 +631,15 @@ describe('the ways round the file rules that were left open', () => {
       'git config --file .git/config core.hooksPath x',
       'git config --global --add core.hooksPath x',
       'git config core.hooksPath x --get',
+      'git config -f.git/config core.hooksPath x',
+      'git config --file=.git/config core.hooksPath x',
+      'git config core."hooks"Path x',
+      'git config "core.hooksPath" x',
+      "git config $'core.hooksPath' x",
+      'git config user.name "$(id)"',
+      'git config user.name x core.hooksPath y',
+      'git config --global core.hooksPath x',
+      'git config -e',
       'git config core.hooksPath "--list"',
       'git config remote.origin.url https://x.example/r.git',
       'git config --global core.sshCommand "ssh -i x"',
@@ -663,8 +672,16 @@ describe('the ways round the file rules that were left open', () => {
   })
 
   test('reading a git config, setting an ordinary one, a plain download and a copy into a plain folder are not asked', () => {
-    for (const command of ['git config user.name x', 'git config user.name a.b c', 'git config user.email a@b.c', 'git config alias.co checkout', 'git config pull.rebase true', 'git config --global color.ui auto', 'git config --get core.hooksPath', 'git config --global --get core.hooksPath', 'git config --list', 'git config --global --unset core.hooksPath', 'git config core.hooksPath', 'curl -o out.tgz https://x.example/a', 'cp a b/', 'git config --unset core.hooksPath']) {
+    for (const command of ['git config user.name x', 'git config USER.NAME x', 'git config', 'git config --global --list', 'git config user.email a@b.c', 'git config alias.co checkout', 'git config pull.rebase true', 'git config --global color.ui auto', 'git config --get core.hooksPath', 'git config --global --get core.hooksPath', 'git config --list', 'git config --global --unset core.hooksPath', 'git config core.hooksPath', 'curl -o out.tgz https://x.example/a', 'cp a b/', 'git config --unset core.hooksPath']) {
       expect([command, pol(command)]).toEqual([command, 'allow'])
+    }
+  })
+
+  test('a long run of options or one very long word is read in a short time', () => {
+    for (const command of [`git config ${'--a '.repeat(60)}x`, `git config ${'-f -f '.repeat(40)}k.v w`, `git config ${'a.'.repeat(5000)}b x`, `git config user.name ${'x'.repeat(20000)}`, `git config branch.${'a'.repeat(20000)}`]) {
+      const started = Date.now()
+      classify('Bash', { command })
+      expect([command.slice(0, 30), Date.now() - started < 500]).toEqual([command.slice(0, 30), true])
     }
   })
 
@@ -681,10 +698,11 @@ describe('the ways round the file rules that were left open', () => {
       'rsync -af -n --delete a b',
       'rsync --log-file-format -n --delete a b',
       'rsync -a -n --delete a b',
+      'rsync --list-only --delete a b',
     ]) {
       expect([command, pol(command)]).toEqual([command, 'block'])
     }
-    for (const command of ['rsync -n --delete a b', 'rsync -avn --delete a b', 'rsync --dry-run --delete a b', 'rsync --list-only --delete a b']) {
+    for (const command of ['rsync -n --delete a b', 'rsync -avn --delete a b', 'rsync --dry-run --delete a b']) {
       expect([command, pol(command)]).toEqual([command, 'allow'])
     }
   })

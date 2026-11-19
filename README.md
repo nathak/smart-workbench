@@ -315,7 +315,7 @@ By default each session keeps its own workbench and live view (`/swb scope sessi
 | MCP issue/observability reads | `mcp__linear__list_issues`, `mcp__sentry__search_events` | Allow |
 
 - Ask uses Claude Code's own question dialog (`$.ui.ask`) with **Allow**, **Allow for session** and **Block**; an allowed call still goes through Claude Code's own permission check.
-- **Not covered** (the rules are regular expressions, not a sandbox): a one-off `git -c core.hooksPath=… <command>`, `git config --file`, a file written by a script (`python`, `node`, `dd`), `tar -x` or `unzip` into a hook folder, `cd .git/hooks && curl -O …` (it depends on the working directory), a symlink under another name, and a secrets file read by a program the list does not name (`scp`, `openssl`, `tar`). A dry run of `rsync --delete` is not blocked when the flag comes first (`rsync -n …`, `rsync -avn …`, `rsync --dry-run …`); anywhere later it could be the value of another option, so it is blocked.
+- **Not covered** (the rules are regular expressions, not a sandbox): a one-off `git -c core.hooksPath=… <command>`, a file written by a script (`python`, `node`, `dd`), `tar -x` or `unzip` into a hook folder, `cd .git/hooks && curl -O …` (it depends on the working directory), a symlink under another name, and a secrets file read by a program the list does not name (`scp`, `openssl`, `tar`). A dry run of `rsync --delete` is not blocked when the flag comes first (`rsync -n …`, `rsync -avn …`, `rsync --dry-run …`); anywhere later it could be the value of another option, so it is blocked.
 - **Allow for session** stops asking for the same thing until the session ends: a shell command by its command and subcommand (`git push`, `npm publish`, `gh pr create`), a file edit by its path, an MCP tool by its name. A chain counts only as the same set of commands, so `git push && curl -X POST …` is asked again after allowing `git push`. It never lifts a Block, is not offered for editing the guard file or for a script piped from the network, and is ignored while `Pause risky calls` is on. The Run tab lists these under ALLOWED FOR THIS SESSION, each with `×` to revoke; such calls show `SESSION` there.
 - Block does not run the tool and tells Claude why.
 - If the guard itself fails, only high-risk calls are refused (fail closed); everything else falls back to the normal flow.
@@ -437,7 +437,7 @@ With `"audit": true` (or `{ "path": "logs/agent-audit.jsonl" }`, a path inside t
 ### How completion is judged
 
 - Only known verification commands that finish without error count as passing evidence. Interrupted or backgrounded runs are `Observed`.
-- A check counts for this project only when it runs in it: a `cd` or `pushd` to a folder outside the project (absolute, `~`, `-`, `$VAR`, `..`) or a `--prefix`, `--cwd`, `--dir` or `-C` that names one leaves it out (`cd sub && npm test` is fine).
+- A check run in another folder is left out when the command says so in a form the plugin reads: a `cd` or `pushd` to a folder outside the project (absolute, `~`, `-`, `$VAR`, `..`) or a `--prefix`, `--cwd`, `--dir` or `-C` that names one (`cd sub && npm test` is fine). Other ways of pointing a tool elsewhere (`cd -P`, `make -C/tmp`, `jest --rootDir`, `cargo --manifest-path`, `tsc -p /x`, Windows paths) are not read.
 - A test run that says it ran no test (counts of zero, mocha's `0 passing`, go's `no tests to run`) is `Observed`, not a pass.
 - A file counts as checked after its last edit only by a passing test, type check, build or CI run. A passing lint run does not prove a file.
 - Claude's own words never make a condition `Verified`.
@@ -833,7 +833,7 @@ cd desktop && npm run dist                  # electron-builder로 AppImage·deb(
 | MCP 이슈·관측 조회 | `mcp__linear__list_issues`, `mcp__sentry__search_events` | Allow |
 
 - Ask는 Claude Code의 공식 질문 창(`$.ui.ask`)으로 **Allow**, **Allow for session**, **Block** 중에서 고르게 하고, 허용해도 Claude Code 기존 권한 검사를 그대로 거칩니다.
-- **다루지 않는 것**(규칙은 정규식이며 샌드박스가 아닙니다): 일회성 `git -c core.hooksPath=… <명령>`, `git config --file`, 스크립트(`python`, `node`, `dd`)가 쓰는 파일, 훅 폴더에 `tar -x`·`unzip`으로 푸는 것, `cd .git/hooks && curl -O …`(작업 디렉터리에 의존), 다른 이름의 심볼릭 링크, 목록에 없는 프로그램(`scp`, `openssl`, `tar`)으로 비밀 파일을 읽는 것. `rsync --delete`의 시험 실행은 플래그가 맨 앞에 올 때(`rsync -n …`, `rsync -avn …`, `rsync --dry-run …`)만 막지 않습니다. 뒤에 오면 다른 옵션의 값일 수 있어 막습니다.
+- **다루지 않는 것**(규칙은 정규식이며 샌드박스가 아닙니다): 일회성 `git -c core.hooksPath=… <명령>`, 스크립트(`python`, `node`, `dd`)가 쓰는 파일, 훅 폴더에 `tar -x`·`unzip`으로 푸는 것, `cd .git/hooks && curl -O …`(작업 디렉터리에 의존), 다른 이름의 심볼릭 링크, 목록에 없는 프로그램(`scp`, `openssl`, `tar`)으로 비밀 파일을 읽는 것. `rsync --delete`의 시험 실행은 플래그가 맨 앞에 올 때(`rsync -n …`, `rsync -avn …`, `rsync --dry-run …`)만 막지 않습니다. 뒤에 오면 다른 옵션의 값일 수 있어 막습니다.
 - **Allow for session**을 고르면 세션이 끝날 때까지 같은 대상은 다시 묻지 않습니다. Bash는 명령과 하위 명령(`git push`, `npm publish`, `gh pr create`), 파일 편집은 경로, MCP 툴은 툴 이름 단위입니다. 연결된 명령은 같은 명령 묶음일 때만 해당하므로, `git push`를 허용했어도 `git push && curl -X POST …`는 다시 묻습니다. Block은 풀리지 않고, Guard 파일 수정과 네트워크에서 받은 스크립트 실행에는 이 선택지가 없으며, `Pause risky calls`가 켜져 있으면 무시됩니다. Run 탭의 ALLOWED FOR THIS SESSION에 목록이 나오고 `×`로 취소합니다. 이렇게 통과한 호출은 Run 탭에 `SESSION`으로 표시됩니다.
 - Block은 툴을 실행하지 않고 이유를 Claude에게 돌려줍니다.
 - Guard 내부 오류 시 High-risk 호출만 막고(fail closed) 나머지는 기본 흐름으로 돌아갑니다.
@@ -953,7 +953,7 @@ location / {
 ### 완료 판정
 
 - 종료 코드가 0인(오류 없는) 알려진 검증 명령만 성공 증거가 됩니다. 중단·백그라운드 실행은 `Observed`.
-- 검사는 이 프로젝트 안에서 실행됐을 때만 이 프로젝트의 증거입니다. 프로젝트 밖 폴더로 가는 `cd`·`pushd`(절대 경로, `~`, `-`, `$VAR`, `..`)나 그런 경로를 가리키는 `--prefix`, `--cwd`, `--dir`, `-C`가 있으면 증거에서 뺍니다(`cd sub && npm test`는 괜찮습니다).
+- 다른 폴더에서 실행한 검사는 명령이 플러그인이 읽는 형태로 그렇게 말할 때 증거에서 뺍니다. 프로젝트 밖 폴더로 가는 `cd`·`pushd`(절대 경로, `~`, `-`, `$VAR`, `..`)나 그런 경로를 가리키는 `--prefix`, `--cwd`, `--dir`, `-C`가 그렇습니다(`cd sub && npm test`는 괜찮습니다). 도구를 다른 곳으로 향하게 하는 다른 방법(`cd -P`, `make -C/tmp`, `jest --rootDir`, `cargo --manifest-path`, `tsc -p /x`, Windows 경로)은 읽지 않습니다.
 - 테스트를 하나도 돌리지 않았다고 말하는 실행(개수 0, mocha의 `0 passing`, go의 `no tests to run`)은 통과가 아니라 `Observed`입니다.
 - 마지막 수정 뒤에 통과한 테스트·타입 검사·빌드·CI만 그 파일을 검증된 것으로 칩니다. 린트 통과는 파일을 증명하지 않습니다.
 - Claude의 자연어 응답으로는 절대 `Verified`가 되지 않습니다.
