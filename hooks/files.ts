@@ -1,7 +1,11 @@
 import type { ContextPin, FileCategory, Observed } from '../types'
 
+// .env.example and its kin hold no secrets by convention. Keys and credential files of the usual tools are listed by name.
+// One list for the guard (hooks/risk.ts) and for what may be pinned.
+export const SECRET_PATH = /(^|\/)(\.env(?:\.(?!(?:example|sample|template|dist)$)[^/]*)?|\.envrc|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|credentials(\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|key|pfx|p12)|[^/]*\.tfstate(?:\.backup)?|\.kube\/config|\.ssh\/(?!known_hosts$|config$)[^/]+|\.config\/gh\/hosts\.yml|\.docker\/config\.json)$/i
+
 const RULES: readonly { category: FileCategory; pattern: RegExp }[] = [
-  { category: 'secret', pattern: /(^|\/)(\.env(?:\.(?!(?:example|sample|template|dist)$)[^/]*)?|\.envrc|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|credentials(\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx)|\.kube\/config|\.ssh\/(?!known_hosts$|config$)[^/]+)$/i },
+  { category: 'secret', pattern: SECRET_PATH },
   {
     category: 'generated',
     pattern: /(^|\/)(dist|build|out|coverage|node_modules|\.next|target|vendor)\/|(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|go\.sum)$|\.min\.(js|css)$|\.map$/,

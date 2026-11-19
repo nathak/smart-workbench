@@ -302,7 +302,7 @@ function pathField(live: Live, tool: string, input: unknown): Record<string, unk
 
 // The input and the result of an ordinary tool call, as text for the call's input and output tabs. Agent, Workflow and Codex calls carry their own fields.
 // A call that touches a secrets file shows neither, and every text goes through the same masking and length limits as a prompt.
-const NO_IO = new Set(['secret-output', 'secret-file', 'guard-policy', 'desktop-channel', 'vhdb-config'])
+const NO_IO = new Set(['secret-output', 'secret-file', 'guard-policy', 'desktop-channel', 'vhdb-config', 'runs-later'])
 
 // The command text of a call, or '' for a tool that has none.
 function commandOf(input: unknown): string {

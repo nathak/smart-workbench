@@ -250,7 +250,7 @@ Choices are kept per project. The tab also shows the session's current model set
 |---|---|
 | high (strict) | Medium-risk calls (edits, installs, …) are asked too |
 | medium (balanced) | The default: the rules below |
-| low (permissive) | Most questions are skipped; blocks, secrets, remote scripts, MCP deploys, Codex sends and project rules are still asked or blocked |
+| low (permissive) | Most questions are skipped; blocks, secrets, files that run commands later, remote scripts, MCP deploys, Codex sends and project rules are still asked or blocked |
 | off | The built-in rules stop nothing: no question, no block. A rule your own project guard file wrote (with the policy it asks for), edits of that file, and the *Pause risky calls* switch still apply; turning it off asks once |
 
 A checked-in guard file can only raise the level (the stricter of the two applies) and can never set `off`; a template or a shared task cannot either. Every change is written to the audit log (`guard.profile`). Calls are still recorded in the live view with their risk, so you can see what went through.
@@ -300,10 +300,12 @@ By default each session keeps its own workbench and live view (`/swb scope sessi
 |---|---|---|
 | Read | Read, Grep, search | Allow |
 | Workspace edit | Edit, Write | Allow (Ask under Strict) |
-| External send | `git push`, `gh pr create`, `npm publish`, `curl -X POST`, `docker push`, `terraform apply`, deploys | Ask |
-| Possible secrets | `printenv`, `cat .env`, `$..._TOKEN`, editing `.env` | Ask |
+| External send | `git push`, `gh pr create`, `gh api -f`, `gh workflow run`, `npm publish`, `twine upload`, `mvn deploy`, `curl -X POST` / `curl -d`, `wget --post-file`, `docker push`, `terraform apply`, deploys | Ask |
+| Possible secrets | `printenv`, `cat .env` (also `awk`, `sed`, `base64`, `cp` … on it), `$..._TOKEN`, `*.key`, `*.tfstate`, `~/.config/gh/hosts.yml`, `~/.docker/config.json`, editing any of these | Ask |
+| Files that run commands later | an edit or a shell write (`>`, `tee`, `sed -i`, `cp`, `chmod`) of `.git/hooks/*`, `.claude/settings*.json`, `.mcp.json`, shell startup files (`~/.bashrc`, `~/.zshrc` …) | Ask (even under Permissive; a project `allow` rule cannot loosen it; answered in the terminal only; `off` lets it through; with `claude -p` there is nobody to ask, so it is declined unless the guard is `off`) |
+| CI workflow | an edit or a shell write of `.github/workflows/*` | Ask (Permissive skips it, a project `allow` rule can loosen it) |
 | Destructive git | `push --force`, `reset --hard`, `clean -f`, `branch -D`, `restore .`, `checkout .`, `stash clear` | Block |
-| Broad delete | `rm -r`, `find -delete` | Block |
+| Broad delete | `rm -r`, `find -delete`, a local `rsync --delete` | Block |
 | Disk overwrite | `dd of=/dev/sda`, `mkfs …` (any target; `--help` is fine) | Block |
 | Remote script | `curl … \| sh`, `bash <(curl …)` | Ask (even under Permissive) |
 | vhdb upload approval | `vhdb.mjs remote on`, `--from-ui`, any command that names `vhdb/state` or `state/ui-approval` (reading the state folder too: look in a terminal), writing the approval file | Block (in every profile, `off` too; only `/swb vhdb on` approves) |
@@ -419,7 +421,7 @@ Commit `.claude/smartworkbench.json` and the whole team shares the same rules. `
 
 - A `profile` there replaces the personal setting (shown as `STRICT*` in the band).
 - Rules are checked top to bottom and the first match applies. `tool` and `command` are regular expressions; `path` is a glob (`**`, `*`, `?`).
-- The file can only **tighten** the guard. A built-in Block, a secrets Ask and the Ask on editing this file cannot be loosened by an `allow` rule.
+- The file can only **tighten** the guard. A built-in Block, a secrets Ask, the Ask on files that run commands later and the Ask on editing this file cannot be loosened by an `allow` rule.
 - It is read at session start and right after a tool edits it. After editing it by hand, run `/smartworkbench policy reload`.
 - Broken rules are skipped and reported, never guessed at.
 - `templates` are the team's shared done conditions: each has `constraints` (prefix `s:` for soft), `doneConditions` (text, or `{ "text", "link" }`), optional `goal` and `nonGoals`. `defaultTemplate` seeds `/swb new`; `/swb load <name>` or `team:<name>` loads one.
@@ -467,7 +469,7 @@ Measured in a live session (Claude Code 2.1.295), the mod's own work per event: 
 
 - *The live page stays at zero or answers `403`.* A `403` means the `Host` is not on the list: add the host name to `SWB_LIVE_HOSTS` (no `http://`, no path); a proxy or tunnel on a non-standard port needs `name:port`. Zero counters with a `200` stream mean no event has been written yet: check that `.claude/smartworkbench-live.jsonl` exists and that `/swb live` did not report a feed error. Behind a proxy, turn response buffering off for the stream.
 - *`/swb live` says a view runs elsewhere.* Stop it where it runs. If it is gone, delete `.claude/smartworkbench-live.jsonl` and `.claude/smartworkbench-live.pid`.
-- *A tool call was blocked and I want it.* Run it yourself outside Claude Code, or add an `allow` rule only where the built-in table lets a project rule loosen it (it cannot loosen a Block or a secrets Ask).
+- *A tool call was blocked and I want it.* Run it yourself outside Claude Code, or add an `allow` rule only where the built-in table lets a project rule loosen it (it cannot loosen a Block, a secrets Ask or an Ask that Permissive keeps, such as one on a file that runs commands later).
 - *Team mode sends my edit back.* The design-first gate asks once per turn for an advisor `DESIGN` before a big edit; ask with `/swb advise` or let Claude consult the advisor, then repeat the edit.
 - *An `inf` loop never ends.* Build output that is not git-ignored changes the working tree every pass; add it to `.gitignore` or use `/swb loop stop`.
 - *The panel is not shown.* `/swb status` prints the same state as text.
@@ -812,8 +814,10 @@ cd desktop && npm run dist                  # electron-builder로 AppImage·deb(
 |---|---|---|
 | 읽기 | Read, Grep, 검색 | Allow |
 | 워크스페이스 편집 | Edit, Write | Allow (Strict에서는 Ask) |
-| 외부 전송 | `git push`, `gh pr create`, `npm publish`, `curl -X POST`, `docker push`, `terraform apply`, 배포 | Ask |
-| 비밀 가능 출력 | `printenv`, `cat .env`, `$..._TOKEN`, `.env` 편집 | Ask |
+| 외부 전송 | `git push`, `gh pr create`, `gh api -f`, `gh workflow run`, `npm publish`, `twine upload`, `mvn deploy`, `curl -X POST`·`curl -d`, `wget --post-file`, `docker push`, `terraform apply`, 배포 | Ask |
+| 비밀 가능 출력 | `printenv`, `cat .env`(`awk`·`sed`·`base64`·`cp` 등으로 읽는 것도), `$..._TOKEN`, `*.key`, `*.tfstate`, `~/.config/gh/hosts.yml`, `~/.docker/config.json`, 이 파일들의 편집 | Ask |
+| 나중에 명령을 실행하는 파일 | `.git/hooks/*`, `.claude/settings*.json`, `.mcp.json`, 셸 시작 파일(`~/.bashrc`, `~/.zshrc` 등)의 편집이나 셸 쓰기(`>`, `tee`, `sed -i`, `cp`, `chmod`) | Ask (Permissive에서도, 프로젝트 `allow` 규칙으로 풀 수 없고, 터미널에서만 답할 수 있음. `off`에서는 통과. `claude -p`에는 물어볼 사람이 없어 가드가 `off`가 아니면 거절됨) |
+| CI 워크플로 | `.github/workflows/*`의 편집이나 셸 쓰기 | Ask (Permissive는 건너뛰고, 프로젝트 `allow` 규칙으로 풀 수 있음) |
 | 파괴적 Git | `push --force`, `reset --hard`, `clean -f`, `branch -D`, `restore .`, `checkout .`, `stash clear` | Block |
 | 광범위 삭제 | `rm -r`, `find -delete` | Block |
 | 디스크 덮어쓰기 | `dd of=/dev/sda`, `mkfs …`(대상 무관, `--help`는 허용) | Block |
@@ -977,7 +981,7 @@ location / {
 
 - *실시간 화면이 0이거나 `403`이 나옵니다.* `403`은 `Host`가 목록에 없다는 뜻입니다. `SWB_LIVE_HOSTS`에 호스트 이름을 추가하세요(`http://`와 경로 없이). 표준이 아닌 포트의 프록시나 터널이면 `이름:포트`로 적어야 합니다. `200`인데 카운터가 0이면 아직 기록된 이벤트가 없는 것입니다. `.claude/smartworkbench-live.jsonl`이 있는지, `/swb live`가 피드 오류를 알리지 않았는지 보세요. 프록시 뒤라면 스트림의 응답 버퍼링을 끄세요.
 - *`/swb live`가 다른 곳에서 돌고 있다고 합니다.* 도는 곳에서 끄세요. 이미 없다면 `.claude/smartworkbench-live.jsonl`과 `.claude/smartworkbench-live.pid`를 지우세요.
-- *도구 호출이 차단됐는데 필요합니다.* Claude Code 밖에서 직접 실행하거나, 프로젝트 규칙이 완화할 수 있는 항목에 한해 `allow` 규칙을 추가하세요(Block과 비밀 Ask는 풀 수 없습니다).
+- *도구 호출이 차단됐는데 필요합니다.* Claude Code 밖에서 직접 실행하거나, 프로젝트 규칙이 완화할 수 있는 항목에 한해 `allow` 규칙을 추가하세요(Block, 비밀 Ask, 그리고 나중에 명령을 실행하는 파일처럼 Permissive에서도 유지되는 Ask는 풀 수 없습니다).
 - *팀 모드가 편집을 되돌려 보냅니다.* 설계 우선 규칙이 큰 편집 전에 턴마다 한 번 조언자의 `DESIGN`을 요구합니다. `/swb advise`로 묻거나 Claude가 조언자에게 자문하게 한 뒤 편집을 다시 하세요.
 - *`inf` 루프가 끝나지 않습니다.* `.gitignore`에 없는 빌드 산출물이 매 회차 작업 트리를 바꾸는 경우입니다. 무시 목록에 넣거나 `/swb loop stop`을 쓰세요.
 - *패널이 보이지 않습니다.* `/swb status`가 같은 상태를 텍스트로 보여 줍니다.

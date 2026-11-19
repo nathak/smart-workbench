@@ -1,4 +1,5 @@
 import type { GuardProfile, Policy, Risk } from '../types'
+import { SECRET_PATH } from './files'
 import { workflowLabel } from './workflow'
 
 export type Verdict = {
@@ -27,6 +28,10 @@ const WORD_END = String.raw`(?=$|[\s;&|)])`
 const WHOLE_TREE = String.raw`(?:["']?\.(?:\/+\.?)*\/*["']?|["']?:\/["']?)`
 // Where a command word can stand: at the start, after a separator, or after a wrapper such as sudo; with or without a path.
 const CMD = String.raw`(?:^|[;&|(\`]\s*|\b(?:sudo|exec|nohup|time|env)\s+(?:-\S+\s+)*)(?:\S*\/)?`
+// The files that run commands later, as a shell command names them, and the CI workflows.
+const SHELL_STARTUP = 'bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc'
+const RUNS_LATER = String.raw`(?<![\w.-])(?:\.git\/hooks\/(?![\w.-]*\.sample\b)[\w.-]+|\.claude\/settings(?:\.local)?\.json|\.mcp\.json|\.(?:${SHELL_STARTUP})|\.config\/fish\/(?:config\.fish|conf\.d\/[\w.-]+))(?=$|[\s;&|)"'])`
+const CI_WORKFLOW_NAME = String.raw`(?<![\w.-])\.github\/workflows\/[\w.-]+(?=$|[\s;&|)"'])`
 const SECRET_NAME = String.raw`(?:\w*(?:TOKEN|SECRET|PASSWORD|PASSWD)|(?:\w*_)?(?:API_?)?KEY)`
 
 // Hides what looks like a secret in text that leaves for the live feed. A heuristic, not a guarantee: a value under a name that
@@ -70,7 +75,7 @@ const BASH_RULES: readonly Rule[] = [
     category: 'vhdb-approval',
     risk: 'high',
     policy: 'block',
-    pattern: /\bvhdb(?:\.mjs)?\b[^;&|\n]*\bremote\s+on\b|--from-ui(?![\w-])|state\/ui-approval\b|\bvhdb\/state\b/,
+    pattern: /\bvhdb(?:\.mjs)?\b[^;&|\n]*\bremote\s+on\b|--from-ui(?![\w-])|state\/ui-approval\b|\bvhdb\/state\b/i,
     reason: 'approves the vhdb upload, which only the person may do with /swb vhdb on',
   },
   {
@@ -105,6 +110,15 @@ const BASH_RULES: readonly Rule[] = [
     reason: 'recursive delete',
   },
   {
+    // A local rsync that deletes at the destination: an empty source empties the target, which the recursive-delete rule would block as rm. A remote one is asked as a send.
+    category: 'broad-delete',
+    risk: 'high',
+    policy: 'block',
+    stripped: true,
+    pattern: re(String.raw`${AT}rsync\s+(?![^;&|\n]*\s[^\s-][^\s:]*:)${FLAT_ARGS}--del(?:ete(?:-[a-z]+)?)?${WORD_END}`),
+    reason: 'rsync that deletes files at the destination',
+  },
+  {
     category: 'device-write',
     risk: 'high',
     policy: 'block',
@@ -127,7 +141,7 @@ const BASH_RULES: readonly Rule[] = [
     risk: 'medium',
     policy: 'ask',
     raw: true,
-    pattern: /\bdesktop-policy-write\.mjs\b|\.claude\/smartworkbench\.json[^;&|\n]*(>|\|\s*tee\b)|(\btee\b|\bsed\s+-i\b|\brm\b|\bmv\b|\bcp\b|>)[^;&|\n]*\.claude\/smartworkbench\.json/,
+    pattern: /\bdesktop-policy-write\.mjs\b|\.claude\/smartworkbench\.json[^;&|\n]*(>|\|\s*tee\b)|(\btee\b|\bsed\s+-i\b|\brm\b|\bmv\b|\bcp\b|>)[^;&|\n]*\.claude\/smartworkbench\.json/i,
     reason: 'changes the project guard policy',
   },
   {
@@ -136,8 +150,16 @@ const BASH_RULES: readonly Rule[] = [
     risk: 'high',
     policy: 'block',
     raw: true,
-    pattern: /\.claude\/smartworkbench-de|smartworkbench-desktop\/(?:key|inbox|ack|state|web-pair)\b|web-pair\.json|desktop-channel\.mjs|SWB_DESKTOP_HOME|(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/(?:ask|pair)\b|live(?:-hub)?\.mjs[^\n]*--approve/,
+    pattern: /\.claude\/smartworkbench-de|smartworkbench-desktop\/(?:key|inbox|ack|state|web-pair)\b|web-pair\.json|desktop-channel\.mjs|SWB_DESKTOP_HOME|(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/(?:ask|pair)\b|live(?:-hub)?\.mjs[^\n]*--approve/i,
     reason: "touches the desktop app's key, command inbox, or the live page's answer endpoint",
+  },
+  {
+    // Files that run commands later (a git hook, Claude Code's settings, MCP servers, shell startup) and CI workflows: written by a shell command.
+    category: 'runs-later',
+    risk: 'medium',
+    policy: 'ask',
+    pattern: re(String.raw`(?:>|\btee\b|\bsed\b(?=[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place))|\bperl\s+-[a-zA-Z]*i|\bchmod\b)[^;&|\n]*${RUNS_LATER}|(?<![\w.-])(?:cp|mv|ln|install)\s[^;&|\n]*\s\S*${RUNS_LATER}\s*(?:$|[;&|)])`, 'i'),
+    reason: 'writes a file that runs commands later (git hook, Claude Code settings, MCP servers, shell startup)',
   },
   {
     category: 'secret-output',
@@ -145,7 +167,7 @@ const BASH_RULES: readonly Rule[] = [
     policy: 'ask',
     raw: true,
     pattern: re(
-      String.raw`(^|[;&|]\s*)(env|printenv|set)\s*($|[;&|])|\b(cat|less|head|tail|grep)\b[^;&|\n]*((^|[^\w.])\.env(?!\.(example|sample|template)\b)(\.[\w-]+)?(?=$|[^\w-])|credentials|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)|\.git-credentials|\.envrc|\.pgpass|\.pypirc|\.pem\b)|\$\{?${SECRET_NAME}|\bprintenv\s+(?:-\S+\s+)*${SECRET_NAME}|\bgh\s+auth\s+token\b`,
+      String.raw`(^|[;&|]\s*)(env|printenv|set)\s*($|[;&|])|\b(cat|less|more|head|tail|grep|egrep|fgrep|rg|awk|gawk|sed|base64|xxd|od|hexdump|strings|nl|tac|bat|cp)\b[^;&|\n]*((^|[^\w.])\.env(?!\.(example|sample|template)\b)(\.[\w-]+)?(?=$|[^\w-])|credentials|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)|\.git-credentials|\.envrc|\.pgpass|\.pypirc|\.pem\b|[\w-]\.key(?=$|[\s;&|)\"'])|\.tfstate\b|gh\/hosts\.yml|\.docker\/config\.json)|\$\{?${SECRET_NAME}|\bprintenv\s+(?:-\S+\s+)*${SECRET_NAME}|\bgh\s+auth\s+token\b`,
       'i',
     ),
     reason: 'may print secrets',
@@ -179,9 +201,17 @@ const BASH_RULES: readonly Rule[] = [
     risk: 'medium',
     policy: 'ask',
     pattern: re(
-      String.raw`${GIT}push\b|\bgh\s+(pr\s+(create|merge)|release|issue\s+(create|comment)|repo\s+(delete|create)|gist\s+create|api\s+[^;&|\n]*(?:-X\s*|--method[\s=])(POST|PUT|PATCH|DELETE))|\b(npm|pnpm|yarn|cargo)\s+publish\b|\bcurl\b[^;&|\n]*(\s-[a-zA-Z]*X\s*(POST|PUT|PATCH|DELETE)|\s--request[\s=](POST|PUT|PATCH|DELETE)|\s(-d|--data|-F|--form|-T|--upload-file|--json)\b)|\b(scp|sftp)\b|\brsync\b[^;&|\n]*\S+:|\bkubectl\s+(apply|delete)|\b(vercel|netlify|fly|firebase)\s+deploy|\b(?:docker|podman)\s+(?:image\s+)?push\b|\bdocker\s+buildx\s+build\b[^;&|\n]*\s--push\b|\b(?:terraform|tofu)(?:\s+-\S+)*\s+(?:apply|destroy)\b|\bpulumi\s+(?:up|destroy)\b|(^|[;&|(\`]\s*|\$\()((sudo|env|time|exec|xargs|nohup|bash|sh|zsh|node|python3?|ruby|npx|make|(npm|pnpm|yarn|bun)(\s+run)?)\s+)*[\w./-]*deploy[\w.-]*(\s|$)`,
+      String.raw`${GIT}push\b|\bgh\s+(pr\s+(create|merge|comment|review)|release|issue\s+(create|comment)|repo\s+(delete|create)|gist\s+create|workflow\s+(run|enable|disable)|(secret|variable)\s+(set|delete|remove)|api\s+[^;&|\n]*(?:-X\s*|--method[\s=])(POST|PUT|PATCH|DELETE)|api\s+(?!graphql\b)(?![^;&|\n]*(?:-X\s*|--method[\s=])GET\b)[^;&|\n]*\s(?:-[a-zA-Z]*[fF]|--(?:field|raw-field|input)\b)|api\s+graphql\b[^;&|\n]*\bmutation\b)|\b(npm|pnpm|yarn|cargo)\s+publish\b|\btwine\s+upload\b|\bgem\s+push\b|\bmvnw?\b[^;&|\n]*\s(?:deploy|release:perform)(?=$|[\s:;&|)])|\bprisma\s+migrate\s+deploy\b|\bwrangler\s+(?:publish|pages\s+deploy|versions\s+deploy)\b|\bcurl\b[^;&|\n]*(\s-[a-zA-Z]*X\s*(POST|PUT|PATCH|DELETE)|\s--request[\s=](POST|PUT|PATCH|DELETE)|\s(?:-[a-zA-Z]*[dFT]|--(?:data|form|upload-file|json)\b))|\bwget\b[^;&|\n]*\s--(?:post-(?:data|file)|body-(?:data|file)|method[\s=](?:POST|PUT|PATCH|DELETE))\b|\b(scp|sftp)\b|\brsync\b[^;&|\n]*\S+:|\bkubectl\s+(apply|delete)|\b(vercel|netlify|fly|firebase|wrangler)\s+deploy|\b(?:docker|podman)\s+(?:image\s+)?push\b|\bdocker\s+buildx\s+build\b[^;&|\n]*\s--push\b|\b(?:terraform|tofu)(?:\s+-\S+)*\s+(?:apply|destroy)\b|\bpulumi\s+(?:up|destroy)\b|(^|[;&|(\`]\s*|\$\()((sudo|env|time|exec|xargs|nohup|bash|sh|zsh|node|python3?|ruby|npx|make|(npm|pnpm|yarn|bun)(\s+run)?)\s+)*[\w./-]*deploy[\w.-]*(\s|$)`,
     ),
     reason: 'sends to an external system',
+  },
+  // Last: a command that also matches a stronger rule (a secret read, a Codex write) is judged by that one.
+  {
+    category: 'ci-workflow',
+    risk: 'medium',
+    policy: 'ask',
+    pattern: re(String.raw`(?:>|\btee\b|\bsed\b(?=[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place))|\bperl\s+-[a-zA-Z]*i)[^;&|\n]*${CI_WORKFLOW_NAME}|(?<![\w.-])(?:cp|mv|ln|install)\s[^;&|\n]*\s\S*${CI_WORKFLOW_NAME}\s*(?:$|[;&|)])`, 'i'),
+    reason: 'edits a CI workflow',
   },
 ]
 
@@ -276,8 +306,9 @@ function maskData(command: string, hadContinuation = false): string {
 
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'ToolSearch', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'])
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
-// .env.example and its kin hold no secrets by convention. Keys and credential files of the usual tools are listed by name.
-const SECRET_PATH = /(^|\/)(\.env(?:\.(?!(?:example|sample|template|dist)$)[^/]*)?|\.envrc|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|credentials(\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|pfx|p12)|\.kube\/config|\.ssh\/(?!known_hosts$|config$)[^/]+)$/i
+// Files that run commands later, or change what Claude Code may do: written by a person, not by a model unasked.
+const RUNS_LATER_PATH = new RegExp(String.raw`(^|\/)(?:\.git\/hooks\/(?![^/]*\.sample$)[^/]+|\.claude\/settings(?:\.local)?\.json|\.mcp\.json|\.(?:${SHELL_STARTUP})|\.config\/fish\/(?:config\.fish|conf\.d\/[^/]+))$`, 'i')
+const CI_WORKFLOW_PATH = /(^|\/)\.github\/workflows\/[^/]+$/i
 const GUARD_FILE = /(^|\/)\.claude\/smartworkbench\.json$/i
 // The app's folder under ~/.claude (or its parts, for a home set elsewhere). A repository that merely carries the name is not touched.
 const DESKTOP_CHANNEL = /(?:\.claude\/smartworkbench-de|smartworkbench-desktop\/(?:key|inbox|ack|state|web-pair)(?:\/|$))/i
@@ -285,7 +316,7 @@ const DESKTOP_CHANNEL = /(?:\.claude\/smartworkbench-de|smartworkbench-desktop\/
 const VHDB_APPROVAL = /(?:^|[\\/])state[\\/]+ui-approval$/i
 const VHDB_APPROVAL_NAMED = /state[\\/]+ui-approval/i
 // A glob that reaches for secrets files (**/.env*, **/id_*, *.pem).
-const SECRET_GLOB = /(^|[/*])\.env(?!\.(?:example|sample|template|dist)\b)|\.envrc|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|credentials|id_(?:rsa|dsa|ecdsa|ed25519|\*)|\*\.(?:pem|pfx|p12)\b|\.ssh\/\*/i
+const SECRET_GLOB = /(^|[/*])\.env(?!\.(?:example|sample|template|dist)\b)|\.envrc|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|credentials|id_(?:rsa|dsa|ecdsa|ed25519|\*)|\*\.(?:pem|pfx|p12|key)\b|\.tfstate|\.ssh\/\*/i
 const SEND_TOOL = /(^|_)(send|post|publish|deploy|create_pr|create_pull_request|share|comment|reply|message)/i
 
 // MCP tools by what they touch, from the server and tool names: deploys and anything that
@@ -363,6 +394,14 @@ export function classify(tool: string, input: unknown): Verdict {
       return { category: 'guard-policy', risk: 'medium', policy: 'ask', reason: 'changes the project guard policy' }
     }
 
+    if (RUNS_LATER_PATH.test(path)) {
+      return { category: 'runs-later', risk: 'medium', policy: 'ask', reason: 'edits a file that runs commands later (git hook, Claude Code settings, MCP servers, shell startup)' }
+    }
+
+    if (CI_WORKFLOW_PATH.test(path)) {
+      return { category: 'ci-workflow', risk: 'medium', policy: 'ask', reason: 'edits a CI workflow' }
+    }
+
     return SECRET_PATH.test(path)
       ? { category: 'secret-file', risk: 'medium', policy: 'ask', reason: 'edits a secrets file' }
       : { category: 'workspace-edit', risk: 'medium', policy: 'allow', reason: '' }
@@ -393,7 +432,7 @@ export function classify(tool: string, input: unknown): Verdict {
 }
 
 // Asked even under the permissive profile.
-export const ALWAYS_ASK = new Set(['desktop-channel', 'project-rule', 'secret-output', 'secret-file', 'guard-policy', 'mcp-deploy', 'remote-exec', 'codex-send', 'codex-write', 'codex-transfer', 'vhdb-approval', 'vhdb-config'])
+export const ALWAYS_ASK = new Set(['desktop-channel', 'project-rule', 'secret-output', 'secret-file', 'guard-policy', 'runs-later', 'mcp-deploy', 'remote-exec', 'codex-send', 'codex-write', 'codex-transfer', 'vhdb-approval', 'vhdb-config'])
 
 const PROFILE_RANK: Record<GuardProfile, number> = { off: -1, permissive: 0, balanced: 1, strict: 2 }
 
@@ -544,7 +583,7 @@ export function sessionScope(tool: string, input: unknown, verdict: Verdict): Se
     // A background "&", a command substitution or a subshell hides a second command that the prefix does not name.
     if (/(?<![&>\d])&(?!&)|`|\$\(|[<>]\(|(^|[;&|]\s*)\(/.test(text.replace(/\d*[<>]&[\d-]*/g, ''))) return undefined
     // What is asked about secrets is asked about each time: the key is the whole command.
-    if (verdict.category === 'secret-output' || verdict.category === 'secret-file') return { key: `bash:${verdict.category}:${text.trim()}`, label: text.trim().slice(0, 60) }
+    if (verdict.category === 'secret-output' || verdict.category === 'secret-file' || verdict.category === 'runs-later') return { key: `bash:${verdict.category}:${text.trim()}`, label: text.trim().slice(0, 60) }
     const prefixes = splitCommand(text).map(commandPrefix)
     if (prefixes.length === 0 || prefixes.some(one => one === undefined)) return undefined
     const unique = [...new Set(prefixes as string[])].sort()
