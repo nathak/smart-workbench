@@ -660,10 +660,22 @@ describe('the ways round the file rules that were left open', () => {
   })
 
   test('an rsync that deletes is blocked, and a dry run of it is not', () => {
-    for (const command of ['rsync --delete a b', 'rsync -n x y; rsync --delete a b', 'rsync --exclude -n --delete a b', 'rsync -e -n --delete a b', 'rsync -T -n --delete a b', 'rsync -en --delete a b']) {
+    for (const command of [
+      'rsync --delete a b',
+      'rsync -n x y; rsync --delete a b',
+      'rsync --exclude -n --delete a b',
+      'rsync --exclude --dry-run --delete a b',
+      'rsync -e -n --delete a b',
+      'rsync -T -n --delete a b',
+      'rsync -en --delete a b',
+      'rsync -ae -n --delete a b',
+      'rsync -af -n --delete a b',
+      'rsync --log-file-format -n --delete a b',
+      'rsync -a -n --delete a b',
+    ]) {
       expect([command, pol(command)]).toEqual([command, 'block'])
     }
-    for (const command of ['rsync -n --delete a b', 'rsync -avn --delete a b', 'rsync --dry-run --delete a b', 'rsync --exclude x -n --delete a b']) {
+    for (const command of ['rsync -n --delete a b', 'rsync -avn --delete a b', 'rsync --dry-run --delete a b', 'rsync --list-only --delete a b']) {
       expect([command, pol(command)]).toEqual([command, 'allow'])
     }
   })

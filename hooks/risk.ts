@@ -31,10 +31,10 @@ const CMD = String.raw`(?:^|[;&|(\`]\s*|\b(?:sudo|exec|nohup|time|env)\s+(?:-\S+
 // The files that run commands later, as a shell command names them, and the CI workflows.
 const SHELL_STARTUP = 'bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc'
 const RUNS_LATER = String.raw`(?<![\w.-])(?:\.git\/hooks\/(?![\w.-]*\.sample\b)[\w.-]+|\.claude\/settings(?:\.local)?\.json|\.mcp\.json|\.git\/config|\.(?:${SHELL_STARTUP})|\.config\/fish\/(?:config\.fish|conf\.d\/[\w.-]+))(?=$|[\s;&|)"'])`
-// What makes an rsync a dry run: -n among flags that take no value, or --dry-run / --list-only. A `-n` that is the value of an option
-// (--exclude -n, -e -n, -T -n) or that follows a letter taking a value in its bundle (-en) is no dry run.
-const RSYNC_VALUE_OPTION = String.raw`(?:-[eTBfM]|--(?:exclude|include|filter|rsh|exclude-from|include-from|files-from|temp-dir|rsync-path|log-file|backup-dir|suffix|partial-dir|compare-dest|copy-dest|link-dest|chmod|chown|usermap|groupmap|port|address|timeout|bwlimit|max-size|min-size|max-delete|block-size|read-batch|write-batch|info|debug|out-format|password-file|remote-option|iconv|protocol))`
-const RSYNC_DRY_RUN = String.raw`(?<!\s${RSYNC_VALUE_OPTION}\s)(?<!\S)(?:-(?!-)[aAcCdDgHhiIklLmOopPqrRStuvWxXzy]*n[aAcCdDgHhiIklLmOopPqrRStuvWxXzy]*|--dry-run|--list-only)(?=\s|$)`
+// An rsync is a dry run only when its first argument says so: -n among flags that take no value, --dry-run or --list-only. Anywhere later the
+// word may be the value of an option (--exclude -n, -ae -n, --log-file-format -n) and rsync's own option grammar is not walked here, so a
+// dry run that names the flag later (`rsync -a -n --delete`) is still blocked: put the flag first.
+const RSYNC_DRY_RUN = String.raw`(?:-(?!-)[aAcCdDgHhiIklLmOopPqrRStuvWxXzy]*n[aAcCdDgHhiIklLmOopPqrRStuvWxXzy]*|--dry-run|--list-only)(?=\s|$)`
 const RUNS_LATER_DIR = String.raw`(?<![\w.-])(?:\.git\/hooks|\.config\/fish\/conf\.d)\/?(?=$|[\s;&|)"'])`
 const CI_WORKFLOW_DIR = String.raw`(?<![\w.-])\.github\/workflows\/?(?=$|[\s;&|)"'])`
 // A download written straight into a path: curl -o|-O|--output, wget -O|-P|--output-document.
@@ -123,7 +123,7 @@ const BASH_RULES: readonly Rule[] = [
     risk: 'high',
     policy: 'block',
     stripped: true,
-    pattern: re(String.raw`${AT}rsync\s+(?![^;&|\n]*\s[^\s-][^\s:]*:)(?![^;&|\n]*${RSYNC_DRY_RUN})${FLAT_ARGS}--del(?:ete(?:-[a-z]+)?)?${WORD_END}`),
+    pattern: re(String.raw`${AT}rsync\s+(?!${RSYNC_DRY_RUN})(?![^;&|\n]*\s[^\s-][^\s:]*:)${FLAT_ARGS}--del(?:ete(?:-[a-z]+)?)?${WORD_END}`),
     reason: 'rsync that deletes files at the destination',
   },
   {
