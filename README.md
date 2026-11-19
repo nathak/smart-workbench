@@ -302,7 +302,7 @@ By default each session keeps its own workbench and live view (`/swb scope sessi
 | Workspace edit | Edit, Write | Allow (Ask under Strict) |
 | External send | `git push`, `gh pr create`, `gh api -f`, `gh workflow run`, `npm publish`, `twine upload`, `mvn deploy`, `curl -X POST` / `curl -d`, `wget --post-file`, `docker push`, `terraform apply`, deploys | Ask |
 | Possible secrets | `printenv`, `cat .env` (also `awk`, `sed`, `base64`, `cp` … on it), `$..._TOKEN`, `*.key`, `*.tfstate`, `~/.config/gh/hosts.yml`, `~/.docker/config.json`, editing any of these | Ask |
-| Files that run commands later | an edit or a shell write (`>`, `tee`, `sed -i`, `cp`, `chmod`) of `.git/hooks/*`, `.claude/settings*.json`, `.mcp.json`, shell startup files (`~/.bashrc`, `~/.zshrc` …) | Ask (even under Permissive; a project `allow` rule cannot loosen it; answered in the terminal only; `off` lets it through; with `claude -p` there is nobody to ask, so it is declined unless the guard is `off`) |
+| Files that run commands later | an edit or a shell write (`>`, `tee`, `sed -i`, `cp`, `mv`, `install`, `rsync`, `chmod`, a download with `curl -o` / `wget -O`, also into the folder) of `.git/hooks/*`, `.git/config`, `.claude/settings*.json`, `.mcp.json`, shell startup files (`~/.bashrc`, `~/.zshrc` …); `git config core.hooksPath`, `core.fsmonitor`, `core.sshCommand` and `!` aliases | Ask (even under Permissive; a project `allow` rule cannot loosen it; answered in the terminal only; `off` lets it through; with `claude -p` there is nobody to ask, so it is declined unless the guard is `off`) |
 | CI workflow | an edit or a shell write of `.github/workflows/*` | Ask (Permissive skips it, a project `allow` rule can loosen it) |
 | Destructive git | `push --force`, `reset --hard`, `clean -f`, `branch -D`, `restore .`, `checkout .`, `stash clear` | Block |
 | Broad delete | `rm -r`, `find -delete`, a local `rsync --delete` | Block |
@@ -315,6 +315,7 @@ By default each session keeps its own workbench and live view (`/swb scope sessi
 | MCP issue/observability reads | `mcp__linear__list_issues`, `mcp__sentry__search_events` | Allow |
 
 - Ask uses Claude Code's own question dialog (`$.ui.ask`) with **Allow**, **Allow for session** and **Block**; an allowed call still goes through Claude Code's own permission check.
+- **Not covered** (the rules are regular expressions, not a sandbox): a one-off `git -c core.hooksPath=… <command>`, `git config --file`, a file written by a script (`python`, `node`, `dd`), `tar -x` or `unzip` into a hook folder, `cd .git/hooks && curl -O …` (it depends on the working directory), a symlink under another name, and a secrets file read by a program the list does not name (`scp`, `openssl`, `tar`). A dry run of `rsync --delete` (`-n`, `--dry-run`) is not blocked.
 - **Allow for session** stops asking for the same thing until the session ends: a shell command by its command and subcommand (`git push`, `npm publish`, `gh pr create`), a file edit by its path, an MCP tool by its name. A chain counts only as the same set of commands, so `git push && curl -X POST …` is asked again after allowing `git push`. It never lifts a Block, is not offered for editing the guard file or for a script piped from the network, and is ignored while `Pause risky calls` is on. The Run tab lists these under ALLOWED FOR THIS SESSION, each with `×` to revoke; such calls show `SESSION` there.
 - Block does not run the tool and tells Claude why.
 - If the guard itself fails, only high-risk calls are refused (fail closed); everything else falls back to the normal flow.
@@ -816,7 +817,7 @@ cd desktop && npm run dist                  # electron-builder로 AppImage·deb(
 | 워크스페이스 편집 | Edit, Write | Allow (Strict에서는 Ask) |
 | 외부 전송 | `git push`, `gh pr create`, `gh api -f`, `gh workflow run`, `npm publish`, `twine upload`, `mvn deploy`, `curl -X POST`·`curl -d`, `wget --post-file`, `docker push`, `terraform apply`, 배포 | Ask |
 | 비밀 가능 출력 | `printenv`, `cat .env`(`awk`·`sed`·`base64`·`cp` 등으로 읽는 것도), `$..._TOKEN`, `*.key`, `*.tfstate`, `~/.config/gh/hosts.yml`, `~/.docker/config.json`, 이 파일들의 편집 | Ask |
-| 나중에 명령을 실행하는 파일 | `.git/hooks/*`, `.claude/settings*.json`, `.mcp.json`, 셸 시작 파일(`~/.bashrc`, `~/.zshrc` 등)의 편집이나 셸 쓰기(`>`, `tee`, `sed -i`, `cp`, `chmod`) | Ask (Permissive에서도, 프로젝트 `allow` 규칙으로 풀 수 없고, 터미널에서만 답할 수 있음. `off`에서는 통과. `claude -p`에는 물어볼 사람이 없어 가드가 `off`가 아니면 거절됨) |
+| 나중에 명령을 실행하는 파일 | `.git/hooks/*`, `.git/config`, `.claude/settings*.json`, `.mcp.json`, 셸 시작 파일(`~/.bashrc`, `~/.zshrc` 등)의 편집이나 셸 쓰기(`>`, `tee`, `sed -i`, `cp`, `mv`, `install`, `rsync`, `chmod`, `curl -o`·`wget -O` 다운로드, 폴더로 넣는 것 포함). `git config core.hooksPath`·`core.fsmonitor`·`core.sshCommand`·`!` 별칭도 | Ask (Permissive에서도, 프로젝트 `allow` 규칙으로 풀 수 없고, 터미널에서만 답할 수 있음. `off`에서는 통과. `claude -p`에는 물어볼 사람이 없어 가드가 `off`가 아니면 거절됨) |
 | CI 워크플로 | `.github/workflows/*`의 편집이나 셸 쓰기 | Ask (Permissive는 건너뛰고, 프로젝트 `allow` 규칙으로 풀 수 있음) |
 | 파괴적 Git | `push --force`, `reset --hard`, `clean -f`, `branch -D`, `restore .`, `checkout .`, `stash clear` | Block |
 | 광범위 삭제 | `rm -r`, `find -delete` | Block |
@@ -829,6 +830,7 @@ cd desktop && npm run dist                  # electron-builder로 AppImage·deb(
 | MCP 이슈·관측 조회 | `mcp__linear__list_issues`, `mcp__sentry__search_events` | Allow |
 
 - Ask는 Claude Code의 공식 질문 창(`$.ui.ask`)으로 **Allow**, **Allow for session**, **Block** 중에서 고르게 하고, 허용해도 Claude Code 기존 권한 검사를 그대로 거칩니다.
+- **다루지 않는 것**(규칙은 정규식이며 샌드박스가 아닙니다): 일회성 `git -c core.hooksPath=… <명령>`, `git config --file`, 스크립트(`python`, `node`, `dd`)가 쓰는 파일, 훅 폴더에 `tar -x`·`unzip`으로 푸는 것, `cd .git/hooks && curl -O …`(작업 디렉터리에 의존), 다른 이름의 심볼릭 링크, 목록에 없는 프로그램(`scp`, `openssl`, `tar`)으로 비밀 파일을 읽는 것. `rsync --delete`의 시험 실행(`-n`, `--dry-run`)은 막지 않습니다.
 - **Allow for session**을 고르면 세션이 끝날 때까지 같은 대상은 다시 묻지 않습니다. Bash는 명령과 하위 명령(`git push`, `npm publish`, `gh pr create`), 파일 편집은 경로, MCP 툴은 툴 이름 단위입니다. 연결된 명령은 같은 명령 묶음일 때만 해당하므로, `git push`를 허용했어도 `git push && curl -X POST …`는 다시 묻습니다. Block은 풀리지 않고, Guard 파일 수정과 네트워크에서 받은 스크립트 실행에는 이 선택지가 없으며, `Pause risky calls`가 켜져 있으면 무시됩니다. Run 탭의 ALLOWED FOR THIS SESSION에 목록이 나오고 `×`로 취소합니다. 이렇게 통과한 호출은 Run 탭에 `SESSION`으로 표시됩니다.
 - Block은 툴을 실행하지 않고 이유를 Claude에게 돌려줍니다.
 - Guard 내부 오류 시 High-risk 호출만 막고(fail closed) 나머지는 기본 흐름으로 돌아갑니다.

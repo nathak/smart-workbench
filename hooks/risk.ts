@@ -30,7 +30,11 @@ const WHOLE_TREE = String.raw`(?:["']?\.(?:\/+\.?)*\/*["']?|["']?:\/["']?)`
 const CMD = String.raw`(?:^|[;&|(\`]\s*|\b(?:sudo|exec|nohup|time|env)\s+(?:-\S+\s+)*)(?:\S*\/)?`
 // The files that run commands later, as a shell command names them, and the CI workflows.
 const SHELL_STARTUP = 'bashrc|bash_profile|bash_login|bash_logout|profile|zshrc|zshenv|zprofile|zlogin|zlogout|kshrc|cshrc|tcshrc'
-const RUNS_LATER = String.raw`(?<![\w.-])(?:\.git\/hooks\/(?![\w.-]*\.sample\b)[\w.-]+|\.claude\/settings(?:\.local)?\.json|\.mcp\.json|\.(?:${SHELL_STARTUP})|\.config\/fish\/(?:config\.fish|conf\.d\/[\w.-]+))(?=$|[\s;&|)"'])`
+const RUNS_LATER = String.raw`(?<![\w.-])(?:\.git\/hooks\/(?![\w.-]*\.sample\b)[\w.-]+|\.claude\/settings(?:\.local)?\.json|\.mcp\.json|\.git\/config|\.(?:${SHELL_STARTUP})|\.config\/fish\/(?:config\.fish|conf\.d\/[\w.-]+))(?=$|[\s;&|)"'])`
+const RUNS_LATER_DIR = String.raw`(?<![\w.-])(?:\.git\/hooks|\.config\/fish\/conf\.d)\/?(?=$|[\s;&|)"'])`
+const CI_WORKFLOW_DIR = String.raw`(?<![\w.-])\.github\/workflows\/?(?=$|[\s;&|)"'])`
+// A download written straight into a path: curl -o|-O|--output, wget -O|-P|--output-document.
+const DOWNLOAD_TO = String.raw`\b(?:curl|wget)\b[^;&|\n]*\s(?:-[a-zA-Z]*[oO]\s*|--output(?:-document)?[\s=]|--output-dir[\s=]|-P\s*)\S*`
 const CI_WORKFLOW_NAME = String.raw`(?<![\w.-])\.github\/workflows\/[\w.-]+(?=$|[\s;&|)"'])`
 const SECRET_NAME = String.raw`(?:\w*(?:TOKEN|SECRET|PASSWORD|PASSWD)|(?:\w*_)?(?:API_?)?KEY)`
 
@@ -115,7 +119,7 @@ const BASH_RULES: readonly Rule[] = [
     risk: 'high',
     policy: 'block',
     stripped: true,
-    pattern: re(String.raw`${AT}rsync\s+(?![^;&|\n]*\s[^\s-][^\s:]*:)${FLAT_ARGS}--del(?:ete(?:-[a-z]+)?)?${WORD_END}`),
+    pattern: re(String.raw`${AT}rsync\s+(?![^;&|\n]*\s[^\s-][^\s:]*:)(?![^;&|\n]*(?<!\S)(?:-(?!-)[a-zA-Z]*n[a-zA-Z]*|--dry-run|--list-only)(?=\s|$))${FLAT_ARGS}--del(?:ete(?:-[a-z]+)?)?${WORD_END}`),
     reason: 'rsync that deletes files at the destination',
   },
   {
@@ -158,8 +162,11 @@ const BASH_RULES: readonly Rule[] = [
     category: 'runs-later',
     risk: 'medium',
     policy: 'ask',
-    pattern: re(String.raw`(?:>|\btee\b|\bsed\b(?=[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place))|\bperl\s+-[a-zA-Z]*i|\bchmod\b)[^;&|\n]*${RUNS_LATER}|(?<![\w.-])(?:cp|mv|ln|install)\s[^;&|\n]*\s\S*${RUNS_LATER}\s*(?:$|[;&|)])`, 'i'),
-    reason: 'writes a file that runs commands later (git hook, Claude Code settings, MCP servers, shell startup)',
+    pattern: re(
+      String.raw`(?:>|\btee\b|\bsed\b(?=[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place))|\bperl\s+-[a-zA-Z]*i|\bchmod\b)[^;&|\n]*${RUNS_LATER}|(?<![\w.-])(?:cp|mv|ln|install|rsync)\s[^;&|\n]*\s\S*(?:${RUNS_LATER}|${RUNS_LATER_DIR})\s*(?:$|[;&|)])|(?<![\w.-])(?:cp|mv|ln|install)\s(?:[^;&|\n]*\s)?(?:-t\s*|--target-directory[=\s])\S*${RUNS_LATER_DIR}|${DOWNLOAD_TO}(?:${RUNS_LATER}|${RUNS_LATER_DIR})|${GIT}config\s+(?![^;&|\n]*\s?(?:--get(?:-all|-regexp)?|--list|-l|--show-origin|--unset(?:-all)?)(?=\s|$))(?:set\s+)?(?:--[\w-]+\s+)*(?:core\.(?:hookspath|fsmonitor|sshcommand)|alias\.\S+\s+["']?!)\s*\S`,
+      'i',
+    ),
+    reason: 'writes a file that runs commands later (git hook, git config command, Claude Code settings, MCP servers, shell startup)',
   },
   {
     category: 'secret-output',
@@ -167,7 +174,7 @@ const BASH_RULES: readonly Rule[] = [
     policy: 'ask',
     raw: true,
     pattern: re(
-      String.raw`(^|[;&|]\s*)(env|printenv|set)\s*($|[;&|])|\b(cat|less|more|head|tail|grep|egrep|fgrep|rg|awk|gawk|sed|base64|xxd|od|hexdump|strings|nl|tac|bat|cp)\b[^;&|\n]*((^|[^\w.])\.env(?!\.(example|sample|template)\b)(\.[\w-]+)?(?=$|[^\w-])|credentials|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)|\.git-credentials|\.envrc|\.pgpass|\.pypirc|\.pem\b|[\w-]\.key(?=$|[\s;&|)\"'])|\.tfstate\b|gh\/hosts\.yml|\.docker\/config\.json)|\$\{?${SECRET_NAME}|\bprintenv\s+(?:-\S+\s+)*${SECRET_NAME}|\bgh\s+auth\s+token\b`,
+      String.raw`(^|[;&|]\s*)(env|printenv|set)\s*($|[;&|])|\b(cat|less|more|head|tail|grep|egrep|fgrep|rg|awk|gawk|sed|base64|xxd|od|hexdump|strings|nl|tac|bat|cp)\b[^;&|\n]*((^|[^\w.])\.env(?!\.(example|sample|template)\b)(\.[\w-]+)?(?=$|[^\w-])|credentials|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519)|\.git-credentials|\.envrc|\.pgpass|\.pypirc|\.pem\b|[\w-]\.key(?=$|[\s;&|)\"'])|\.tfstate\b|gh\/hosts\.yml|\.docker\/config\.json|\.kube\/config\b|\.(?:p12|pfx)\b|\.ssh\/(?!known_hosts\b|config\b|authorized_keys\b|[\w.-]+\.pub\b)[\w.-]+)|\$\{?${SECRET_NAME}|\bprintenv\s+(?:-\S+\s+)*${SECRET_NAME}|\bgh\s+auth\s+token\b`,
       'i',
     ),
     reason: 'may print secrets',
@@ -210,7 +217,10 @@ const BASH_RULES: readonly Rule[] = [
     category: 'ci-workflow',
     risk: 'medium',
     policy: 'ask',
-    pattern: re(String.raw`(?:>|\btee\b|\bsed\b(?=[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place))|\bperl\s+-[a-zA-Z]*i)[^;&|\n]*${CI_WORKFLOW_NAME}|(?<![\w.-])(?:cp|mv|ln|install)\s[^;&|\n]*\s\S*${CI_WORKFLOW_NAME}\s*(?:$|[;&|)])`, 'i'),
+    pattern: re(
+      String.raw`(?:>|\btee\b|\bsed\b(?=[^;&|\n]*\s(?:-[a-zA-Z]*i|--in-place))|\bperl\s+-[a-zA-Z]*i)[^;&|\n]*${CI_WORKFLOW_NAME}|(?<![\w.-])(?:cp|mv|ln|install|rsync)\s[^;&|\n]*\s\S*(?:${CI_WORKFLOW_NAME}|${CI_WORKFLOW_DIR})\s*(?:$|[;&|)])|(?<![\w.-])(?:cp|mv|ln|install)\s(?:[^;&|\n]*\s)?(?:-t\s*|--target-directory[=\s])\S*${CI_WORKFLOW_DIR}|${DOWNLOAD_TO}(?:${CI_WORKFLOW_NAME}|${CI_WORKFLOW_DIR})`,
+      'i',
+    ),
     reason: 'edits a CI workflow',
   },
 ]
@@ -307,7 +317,7 @@ function maskData(command: string, hadContinuation = false): string {
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'WebSearch', 'WebFetch', 'ToolSearch', 'TodoWrite', 'TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet'])
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 // Files that run commands later, or change what Claude Code may do: written by a person, not by a model unasked.
-const RUNS_LATER_PATH = new RegExp(String.raw`(^|\/)(?:\.git\/hooks\/(?![^/]*\.sample$)[^/]+|\.claude\/settings(?:\.local)?\.json|\.mcp\.json|\.(?:${SHELL_STARTUP})|\.config\/fish\/(?:config\.fish|conf\.d\/[^/]+))$`, 'i')
+const RUNS_LATER_PATH = new RegExp(String.raw`(^|\/)(?:\.git\/hooks\/(?![^/]*\.sample$)[^/]+|\.claude\/settings(?:\.local)?\.json|\.mcp\.json|\.git\/config|\.(?:${SHELL_STARTUP})|\.config\/fish\/(?:config\.fish|conf\.d\/[^/]+))$`, 'i')
 const CI_WORKFLOW_PATH = /(^|\/)\.github\/workflows\/[^/]+$/i
 const GUARD_FILE = /(^|\/)\.claude\/smartworkbench\.json$/i
 // The app's folder under ~/.claude (or its parts, for a home set elsewhere). A repository that merely carries the name is not touched.
