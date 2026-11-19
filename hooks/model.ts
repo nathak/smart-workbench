@@ -512,10 +512,25 @@ export function observe(wb: Workbench, tool: string, path: string, at: number): 
     return { ...wb, context: { ...wb.context, observed } }
   }
 
-  const files = (wb.changed.files.includes(path) ? wb.changed.files : [...wb.changed.files, path]).slice(-MAX_CHANGED)
-  const edits = Object.fromEntries(Object.entries({ ...wb.changed.edits, [path]: at }).slice(-MAX_CHANGED))
+  const stamped = stampEdits(wb, [path], at)
 
-  return { ...wb, context: { ...wb.context, observed }, changed: { ...wb.changed, files, edits } }
+  return { ...stamped, context: { ...stamped.context, observed } }
+}
+
+// Files a command changed (a Bash run, a checkout): each gets the time of the change, so a check that ran before it is no longer fresh.
+// A file edited again moves to the end of the record, so the cap drops the files untouched the longest.
+export function stampEdits(wb: Workbench, paths: readonly string[], at: number): Workbench {
+  if (paths.length === 0) return wb
+
+  const known = new Set(wb.changed.files)
+  const files = [...wb.changed.files, ...paths.filter(one => !known.has(one))].slice(-MAX_CHANGED)
+  const edits: Record<string, number> = { ...wb.changed.edits }
+  for (const one of paths) {
+    delete edits[one]
+    edits[one] = at
+  }
+
+  return { ...wb, changed: { ...wb.changed, files, edits: Object.fromEntries(Object.entries(edits).slice(-MAX_CHANGED)) } }
 }
 
 // Hides a file from Suggested; Unhide brings it back.

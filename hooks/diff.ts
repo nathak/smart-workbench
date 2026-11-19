@@ -143,3 +143,27 @@ export function coverageOf(changed: Changed, evidence: readonly EvidenceRecord[]
     }
   })
 }
+
+// One look at the work tree, as the staleness check keeps it: git's HEAD and each changed path's size and modification time ('gone' when it no longer exists).
+export type TreeSnap = { head: string; stats: ReadonlyMap<string, string> }
+
+/**
+ * The paths a command changed, from the look before and after it.
+ * A path counts when its size or time differs (a path that left git's list is looked at all the same, so a commit that leaves
+ * the file as it was changes nothing), and when HEAD moved (a checkout, a pull) and the file was clean before: `headChanged`
+ * is what git says differs between the two commits.
+ */
+export function touchedPaths(before: TreeSnap, after: TreeSnap, headChanged: readonly string[] = []): string[] {
+  const paths = new Set([...before.stats.keys(), ...after.stats.keys()])
+  const touched = new Set([...paths].filter(path => before.stats.get(path) !== after.stats.get(path)))
+  for (const path of headChanged) {
+    if (!before.stats.has(path)) touched.add(path)
+  }
+
+  return [...touched]
+}
+
+/** Git names a path from the top of the repository; a change is kept from the session's folder (`prefix`, with its closing slash, or empty at the top). A path outside the folder is left out. */
+export function toRootRelative(paths: readonly string[], prefix: string): string[] {
+  return paths.filter(path => path.startsWith(prefix)).map(path => path.slice(prefix.length))
+}

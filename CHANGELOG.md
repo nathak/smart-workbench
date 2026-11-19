@@ -4,6 +4,10 @@ All notable changes to SmartWorkbench, newest first. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Fixed
+- A file changed by a Bash command (`sed -i`, `prettier --write`, `git apply`, `git checkout`, a generator) now counts as an edit, so a check that passed before it no longer leaves the condition Verified and the turn COMPLETE, and the Evidence tab no longer shows the file as untracked. After each Bash call that is not a plain look, the plugin compares the work tree (git's changed files with each one's size and time, and HEAD) with its last look and gives what changed the time of that call; a file written outside any call is picked up at the end of the turn. What a check itself writes (a snapshot file), a commit that leaves a file as it was and the plugin's own files do not make a pass stale. The look is left off for the session where it takes longer than 1.5 s twice in a row, where more than 5000 files are changed, or in a folder that is not a git repository.
+- A file edited again moves to the end of the record of changes, so when the record is full (500 files) the oldest are dropped, not the newest.
+
 ## [0.27.2] - 2026-11-12
 
 ### Changed

@@ -12,7 +12,7 @@ import { backgroundOf, notificationsOf } from './background'
 import { GRAPH_DESCRIPTION, GRAPH_TOOL, graphAnswer, graphDataOf, queryPath, type GraphData } from './graph'
 import { PROPOSE_TOOL } from './intent'
 import { estimateTokens, injectionOf, parsePinSpec, pinText, rangeLabel, sha256, sliceLines, type Injection, type PinContent } from './context'
-import { coverageOf, hunkLabel, lastCheckedEdit, lastEdit as lastAnyEdit, parseDiff, type Coverage } from './diff'
+import { coverageOf, hunkLabel, lastCheckedEdit, lastEdit as lastAnyEdit, parseDiff, toRootRelative, touchedPaths, type Coverage, type TreeSnap } from './diff'
 import { checkOutcome, completionOf, evidenceKindsOf, expectText, isStale, judgeOf, latestOf, markOf, outcomeFromOutput, statusOf, turnSummary } from './evidence'
 import { canSet, checkExpectInput, EXPECT_DESCRIPTION, EXPECT_TOOL, expectOf, readTestRun } from './expect'
 import { affectsChecks, categoryOf, suggestionsOf } from './files'
@@ -1031,11 +1031,19 @@ type ContextNumbers = { contextPercent?: number; contextTokens?: number; context
 
 // One look at the working tree: git's changed paths with each one's size and modification time, so a further edit to a file that was
 // already modified or untracked (a binary too) shows. undefined outside a repository or when git fails.
-type TreeState = { status: string; stats: Map<string, string> }
+type TreeState = { status: string; paths: string[]; stats: Map<string, string> }
 const STAT_SCRIPT = "const fs=require('fs');for(const p of fs.readFileSync(0,'utf8').split('\\n')){if(!p)continue;let r;try{const s=fs.statSync(p);r=s.size+':'+Math.round(s.mtimeMs)}catch(e){r='gone'}console.log(p+'\\t'+r)}"
 let treeRoot: string | undefined
 
-async function treeState($: $): Promise<TreeState | undefined> {
+// The mod's own files change whenever it works (the live feed on every event, the audit log on every pass): they are not the task's work.
+async function ownPathTest($: $): Promise<(path: string) => boolean> {
+  const auditPath = (await read($, liveAtom)).policy?.audit?.path
+  const own = [LIVE_FILE, PID_FILE, '.claude/smartworkbench-live', HANDOFF_PATH, SHARE_PATH, AUDIT_PATH, ...(auditPath ? [auditPath] : [])].flatMap(one => [one, `${one}.1`])
+
+  return (path: string) => own.some(one => path === one || path.endsWith(`/${one}`))
+}
+
+async function treeState($: $, extra: readonly string[] = []): Promise<TreeState | undefined> {
   // --no-optional-locks: this read-only look must not take index.lock from a Codex job or another session.
   const status = await $.process.run(['git', '--no-optional-locks', 'status', '--porcelain=v1', '-z', '-uall'], { cwd: await $.session.root() }).catch(() => undefined)
   if (status?.exitCode !== 0) return undefined
@@ -1043,14 +1051,13 @@ async function treeState($: $): Promise<TreeState | undefined> {
     const top = await $.process.run(['git', 'rev-parse', '--show-toplevel'], { cwd: await $.session.root() }).catch(() => undefined)
     treeRoot = top?.exitCode === 0 ? top.stdout.trim() : ''
   }
-  // The mod's own files change whenever it works (the live feed on every event, the audit log on every pass): they are not the task's work.
-  const auditPath = (await read($, liveAtom)).policy?.audit?.path
-  const own = [LIVE_FILE, PID_FILE, '.claude/smartworkbench-live', HANDOFF_PATH, AUDIT_PATH, ...(auditPath ? [auditPath] : [])].flatMap(one => [one, `${one}.1`])
-  const isOwn = (path: string) => own.some(one => path === one || path.endsWith(`/${one}`))
+  const isOwn = await ownPathTest($)
   const paths = codex.porcelainPaths(status.stdout).filter(path => !path.includes('\n') && !isOwn(path))
-  const stats = new Map(paths.map(path => [path, ''] as const))
-  if (paths.length > 0) {
-    const ran = await $.process.run(['node', '-e', STAT_SCRIPT], { stdin: paths.join('\n'), ...(treeRoot ? { cwd: treeRoot } : {}) }).catch(() => undefined)
+  // `extra`: paths git no longer lists (committed, reverted) that are looked at all the same, so a commit that leaves a file as it was is no change.
+  const looked = [...paths, ...extra.filter(path => !paths.includes(path))]
+  const stats = new Map(looked.map(path => [path, ''] as const))
+  if (looked.length > 0) {
+    const ran = await $.process.run(['node', '-e', STAT_SCRIPT], { stdin: looked.join('\n'), ...(treeRoot ? { cwd: treeRoot } : {}) }).catch(() => undefined)
     if (ran?.exitCode === 0) {
       for (const line of ran.stdout.split('\n')) {
         const at = line.lastIndexOf('\t')
@@ -1060,7 +1067,74 @@ async function treeState($: $): Promise<TreeState | undefined> {
   }
 
   // The fingerprint reads the filtered paths, not git's raw text, which still names the mod's files.
-  return { status: paths.join('\0'), stats }
+  return { status: paths.join('\0'), paths, stats }
+}
+
+// What the staleness check remembers of the tree after the last command that could change it: a check that passed before a later change is no longer fresh.
+let treeBase: TreeSnap | undefined
+let treeOff = false
+// Git's way from the top of the repository to the session's folder ("pkg/a/", empty at the top), asked once.
+let treePrefix: string | undefined
+// Looks in a row that were slow or found no repository; a single one proves nothing (a cold cache, a busy machine).
+let treeSlow = 0
+let treeFailed = 0
+let treeChain: Promise<unknown> = Promise.resolve()
+// Looks that take longer than this twice in a row, or a tree with more changed paths, are not worth taking after every command: the check is left off for the session.
+// So is a folder that is not a repository, after three looks: git said so each time.
+const TREE_SLOW_MS = 1500
+const TREE_MAX_PATHS = 5000
+const TREE_MAX_FAILED = 3
+
+// The files a command changed since the last look, from the session's folder; the first look only remembers the tree. Looks run one at a time.
+function refreshTree($: $): Promise<string[]> {
+  const run = treeChain.then(() => refreshTreeNow($)).catch(() => [] as string[])
+  treeChain = run
+
+  return run
+}
+
+async function refreshTreeNow($: $): Promise<string[]> {
+  if (treeOff) return []
+
+  const root = await $.session.root()
+  const startedAt = await $.clock.now()
+  const before = treeBase
+  const state = await treeState($, before ? [...before.stats.keys()] : [])
+  if (!state) {
+    treeBase = undefined
+    if (++treeFailed >= TREE_MAX_FAILED) treeOff = true
+    return []
+  }
+  treeFailed = 0
+  const headRun = await $.process.run(['git', '--no-optional-locks', 'rev-parse', 'HEAD'], { cwd: root }).catch(() => undefined)
+  const head = headRun?.exitCode === 0 ? headRun.stdout.trim() : ''
+  treeSlow = (await $.clock.now()) - startedAt > TREE_SLOW_MS ? treeSlow + 1 : 0
+  if (treeSlow >= 2 || state.paths.length > TREE_MAX_PATHS) {
+    treeOff = true
+    treeBase = undefined
+    await audit($, 'evidence.tree-off', { paths: state.paths.length, slow: treeSlow >= 2 }).catch(() => undefined)
+    return []
+  }
+
+  // The base keeps only what git lists now: a path that left the list was looked at once more above and is not kept.
+  const after: TreeSnap = { head, stats: new Map(state.paths.map(path => [path, state.stats.get(path) ?? ''] as const)) }
+  treeBase = after
+  if (!before) return []
+
+  let headChanged: string[] = []
+  if (before.head !== '' && head !== '' && before.head !== head) {
+    const diff = await $.process.run(['git', '--no-optional-locks', 'diff', '--name-only', '-z', before.head, head], { cwd: root }).catch(() => undefined)
+    const isOwn = await ownPathTest($)
+    headChanged = diff?.exitCode === 0 ? diff.stdout.split('\0').filter(path => path !== '' && !isOwn(path)) : []
+  }
+  const touched = touchedPaths({ head: before.head, stats: before.stats }, { head, stats: state.stats }, headChanged)
+  if (touched.length === 0) return []
+  if (treePrefix === undefined) {
+    const run = await $.process.run(['git', 'rev-parse', '--show-prefix'], { cwd: root }).catch(() => undefined)
+    treePrefix = run?.exitCode === 0 ? run.stdout.trim() : ''
+  }
+
+  return toRootRelative(touched, treePrefix)
 }
 
 // A fingerprint of the working tree for the loop's "did anything change" check.
@@ -3675,6 +3749,12 @@ export const register: Register = on => {
     feedMissed = 0
     isFeedNoted = false
     treeRoot = undefined
+    treeBase = undefined
+    treeOff = false
+    treePrefix = undefined
+    treeSlow = 0
+    treeFailed = 0
+    treeChain = Promise.resolve()
     graphMemo = undefined
     graphRunning = undefined
     bgAgents.clear()
@@ -4103,6 +4183,9 @@ export const register: Register = on => {
       const isBackground = e.tool === 'Bash' ? (e as unknown as { run_in_background?: unknown }).run_in_background === true || mayDetach(e.command) || codexRun?.background === true : e.tool.startsWith('mcp__') && !isOwnTool
       if (isBackground) lastBackgroundAt = await $.clock.now()
     }
+    // A command that is not a plain look may change files: the tree is remembered before it runs, so what it changed can be told after.
+    const mayChange = e.tool === 'Bash' && !SHORT_SAFE.test(e.command)
+    if (mayChange && !treeBase && !treeOff) await refreshTree($)
     inFlight++
     // Allow still goes through Claude Code's own permission check beneath.
     const ran = await next(e).finally(() => {
@@ -4110,6 +4193,8 @@ export const register: Register = on => {
     })
     try {
     const endedAt = await $.clock.now()
+    // Files the command changed get its end time, so an earlier passing check shows as stale (the command's own check is at the same time, which stays fresh).
+    const touched = mayChange && ran.deny === undefined ? await refreshTree($) : []
     if (isImage && ran.deny === undefined) {
       const after = imageBefore ? await treeState($) : undefined
       const stray = imageBefore && after ? codex.strayWrites(imageBefore.stats, after.stats) : []
@@ -4164,6 +4249,8 @@ export const register: Register = on => {
           fresh.push(record)
         })
       }
+
+      updated = model.stampEdits(updated, touched, endedAt)
 
       // A file outside the project is neither pinned nor counted as the task's change: it must not trigger the final check or stale a passing test.
       return path && isOk && (inRepo !== undefined || !EDIT_TOOL_NAMES.has(e.tool)) ? model.observe(updated, e.tool, path, endedAt) : updated
@@ -4321,6 +4408,12 @@ export const register: Register = on => {
     }
 
     // Changed regions against HEAD, so the Evidence tab can say which ones a check has seen.
+    // Files written since the last command (a background run, an editor) count as changed now.
+    const writtenSince = await refreshTree($)
+    if (writtenSince.length > 0) {
+      const at = await $.clock.now()
+      await mutate($, current => model.stampEdits(current, writtenSince, at))
+    }
     const diff = await $.process.run(['git', '-c', 'core.quotePath=false', 'diff', '-U0', '--relative', '--no-color', '--no-ext-diff', 'HEAD'], { cwd: await $.session.root() }).catch(() => undefined)
     if (diff?.exitCode === 0) {
       const parsed = parseDiff(diff.stdout)
