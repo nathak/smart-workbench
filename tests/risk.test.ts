@@ -621,6 +621,13 @@ describe('the Bash rules for the desktop channel, the guard file and the upload 
   test('a name in another case is the same name', () => {
     expect(classify('Bash', { command: 'echo x > .claude/SmartWorkbench.json' }).category).toBe('guard-policy')
     expect(classify('Bash', { command: 'cat ~/.claude/SmartWorkbench-Desktop/key' }).policy).toBe('block')
+    expect(classify('Bash', { command: 'node v/VHDB.mjs remote ON' }).policy).toBe('block')
+  })
+
+  test('a Codex write sent into a workflow file is judged as the Codex write, which Permissive still asks', () => {
+    const verdict = classify('Bash', { command: 'node /p/codex-companion.mjs task --write "x" > .github/workflows/x.yml' })
+    expect(verdict.category).toBe('codex-write')
+    expect(decide(verdict, 'permissive', false)).toBe('ask')
   })
 })
 
