@@ -1,6 +1,6 @@
 // Where sessions announce themselves to the hub, and how the hub decides whom to believe.
 // A registration names a project; the hub computes the feed path itself and reads it only if the project vouches for it.
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 
@@ -52,6 +52,8 @@ export function claimFeed(project, ownPid, feedId) {
     const dirInfo = lstatSync(folder, { throwIfNoEntry: false })
     if (dirInfo && !dirInfo.isDirectory()) throw Object.assign(new Error('not a regular folder'), { code: 'EINVAL' })
     if (!dirInfo) mkdirSync(folder, { mode: 0o700 })
+    // A folder an earlier version made with the umask's mode: closed to others once, when it is ours.
+    else if ((dirInfo.mode & 0o077) !== 0 && dirInfo.uid === process.getuid?.()) chmodSync(folder, 0o700)
     try {
       // Nothing in it is worth committing.
       writeFileSync(join(folder, '.gitignore'), '*\n', { flag: 'wx' })
@@ -77,12 +79,13 @@ export function claimFeed(project, ownPid, feedId) {
   const found = lstatSync(feed, { throwIfNoEntry: false })
   if (found && !found.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'EINVAL' })
   if (found) rmSync(feed)
-  closeSync(openSync(feed, 'wx'))
+  // Only the user reads it: the feed holds prompts, tool summaries and subagent answers, and the umask of a shared machine may let others in.
+  closeSync(openSync(feed, 'wx', 0o600))
   // The process note gets the same care as the feed: never written through a link.
   const note = lstatSync(pidFile, { throwIfNoEntry: false })
   if (note && !note.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'EINVAL' })
   if (note) rmSync(pidFile)
-  const noteFd = openSync(pidFile, 'wx')
+  const noteFd = openSync(pidFile, 'wx', 0o600)
   try {
     writeFileSync(noteFd, `${hostname()} ${ownPid}`)
   } finally {

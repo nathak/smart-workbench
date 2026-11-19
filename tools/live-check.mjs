@@ -78,6 +78,7 @@ try {
   for (let i = 0; i < 40 && !first.out.stdout.includes('SmartWorkbench live:'); i++) await sleep(100)
   check(first.out.stdout.includes('SmartWorkbench live:'), 'starts and prints its address')
   check(existsSync(feed), 'creates the feed after listening')
+  check(statSync(feed).mode % 0o1000 === 0o600 && statSync(join(dir, '.claude', 'smartworkbench-live.pid')).mode % 0o1000 === 0o600, 'the feed and its note are readable by the user only')
   check(readFileSync(join(dir, '.claude', 'smartworkbench-live.pid'), 'utf8') === `${hostname()} ${first.child.pid}`, 'names its host and process beside the feed')
 
   appendFileSync(feed, '{"kind":"a"}\n{"kind":"b"}\n')

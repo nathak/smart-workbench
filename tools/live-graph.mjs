@@ -17,7 +17,7 @@ const JS_TO_TS = { '.js': ['.ts', '.tsx', '.d.ts'], '.jsx': ['.tsx'], '.mjs': ['
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'out', 'coverage', '.next', 'target', 'vendor', '.claude'])
 
 // The category rules of hooks/files.ts (a test keeps the two in step): a file is read only if it is none of secret and generated.
-export const SECRET = /(^|\/)(\.env(?:\.(?!(?:example|sample|template|dist)$)[^/]*)?|\.envrc|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|credentials(\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(pem|key|p12|pfx)|\.kube\/config|\.ssh\/(?!known_hosts$|config$)[^/]+)$/i
+export const SECRET = /(^|\/)(\.env(?:\.(?!(?:example|sample|template|dist)$)[^/]*)?|\.envrc|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|credentials(\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|key|pfx|p12)|[^/]*\.tfstate(?:\.backup)?|\.kube\/config|\.ssh\/(?!known_hosts$|config$)[^/]+|\.config\/gh\/hosts\.yml|\.docker\/config\.json)$/i
 export const GENERATED = /(^|\/)(dist|build|out|coverage|node_modules|\.next|target|vendor)\/|(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|go\.sum)$|\.min\.(js|css)$|\.map$/
 const TEST = /(^|\/)(tests?|__tests__|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$/
 const CONFIG = /(^|\/)(package\.json|tsconfig[^/]*\.json)$|(^|\/)\.(github|claude|vscode|husky)\/|\.config\.[cm]?[jt]s$|(^|\/)\.[^/]*rc(\.json|\.js)?$/
