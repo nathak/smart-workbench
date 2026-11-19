@@ -14,7 +14,7 @@ import { PROPOSE_TOOL } from './intent'
 import { estimateTokens, injectionOf, parsePinSpec, pinText, rangeLabel, sha256, sliceLines, type Injection, type PinContent } from './context'
 import { coverageOf, hunkLabel, lastCheckedEdit, lastEdit as lastAnyEdit, parseDiff, toRootRelative, touchedPaths, type Coverage, type TreeSnap } from './diff'
 import { checkOutcome, completionOf, evidenceKindsOf, expectText, isStale, judgeOf, latestOf, markOf, outcomeFromOutput, statusOf, turnSummary } from './evidence'
-import { canSet, checkExpectInput, EXPECT_DESCRIPTION, EXPECT_TOOL, expectOf, readTestRun } from './expect'
+import { canSet, checkExpectInput, EXPECT_DESCRIPTION, EXPECT_TOOL, expectOf, ranNoTests, readTestRun } from './expect'
 import { affectsChecks, categoryOf, suggestionsOf } from './files'
 import * as model from './model'
 import * as suggest from './suggest'
@@ -4207,7 +4207,7 @@ export const register: Register = on => {
     }
     const isOk = ran.deny === undefined && ran.isError !== true
     const outcome = ran.deny !== undefined ? 'blocked' : isOk ? 'ok' : 'error'
-    const kinds = e.tool === 'Bash' ? evidenceKindsOf(e.command) : []
+    const kinds = e.tool === 'Bash' ? evidenceKindsOf(e.command, cwd) : []
     // A finished Workflow call only means the run started in the background; nothing here tells when or how it ends.
     const bg = e.tool === 'Workflow' && ran.deny === undefined && !ran.isError ? { workflowBg: true } : {}
     const agentOut = e.tool === 'Agent' && ran.deny === undefined && !ran.isError ? await agentOutput($, ran.result) : {}
@@ -4241,7 +4241,9 @@ export const register: Register = on => {
           // The exit code decides when it can; when a pipe hid it, a build tool's closing line or a test run's own summary decides.
           // A failure either shows wins; a test pass needs both of its numbers (see readTestRun).
           const read = kind === 'test' && !isUnsettled ? readTestRun(e.command, streams) : undefined
-          const ok = isUnsettled ? null : (checkOutcome(e.command, kind, isOk) ?? (read?.ok === false ? false : (outcomeFromOutput(e.command, kind, streams, isOk) ?? read?.ok ?? null)))
+          // A test run that ran no test (a filter that matched nothing) exited 0 but proves nothing: it is a run without a verdict.
+          const ranNone = kind === 'test' && isOk && !isUnsettled && ranNoTests(e.command, streams)
+          const ok = isUnsettled || ranNone ? null : (checkOutcome(e.command, kind, isOk) ?? (read?.ok === false ? false : (outcomeFromOutput(e.command, kind, streams, isOk) ?? read?.ok ?? null)))
           // The counts the run's own summary line shows, for a test run that finished: what a condition's expectation is judged by.
           const facts = read?.facts
           const record: EvidenceRecord = { id: i === 0 ? call.id : `${call.id}#${kind}`, kind, command: hidesCommand(e.command) ? HIDDEN_SUMMARY : e.command.slice(0, 200), ok, at: endedAt, ...(facts ? { facts } : {}), ...(isUnsettled ? { unsettled: true as const } : {}) }

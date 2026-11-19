@@ -224,6 +224,26 @@ export function readTestRun(command: string, streams: readonly string[]): TestRe
   return { ok: hasFailed ? false : isPass ? true : null, facts }
 }
 
+// A test run that exited 0 and says it ran nothing: counts of zero passed and zero failed (node:test, bun, jest, vitest, pytest, cargo, maven),
+// mocha's "0 passing", go's "no tests to run" with no package that ran. It proves nothing, so it is no pass.
+export function ranNoTests(command: string, streams: readonly string[]): boolean {
+  const read = readTestRun(command, streams)
+  if (read.ok !== false && read.facts?.passed === 0 && (read.facts.failed ?? 0) === 0) return true
+
+  const text = withoutHeredocs(command)
+  const shape = text === undefined ? undefined : shapeOf(text)
+  if (!shape || shape.tests !== 1) return false
+  const lines = streams.flatMap(stream => stream.replace(ANSI, '').split(/\r\n|\r|\n/).map(one => one.trim())).slice(-WIDE_LINES)
+  const tail = lines.slice(-TAIL_LINES)
+  // go: every package says "[no tests to run]" and none printed a result of a test.
+  const isNone = (one: string): boolean => /\[no tests to run\]|^testing: warning: no tests to run$/.test(one)
+  const goOk = lines.filter(one => /^ok\s/.test(one))
+  if (tail.some(isNone) && goOk.every(isNone) && !lines.some(one => /^--- (?:PASS|FAIL)/.test(one))) return true
+  // mocha: the only "passing" line is a zero.
+  const passing = tail.filter(one => /^\d+ passing\b/.test(one))
+  return passing.length === 1 && /^0 passing\b/.test(passing[0] ?? '')
+}
+
 export function testFactsOf(command: string, streams: readonly string[]): EvidenceRecord['facts'] | undefined {
   return readTestRun(command, streams).facts
 }

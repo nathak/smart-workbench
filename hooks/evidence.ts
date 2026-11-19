@@ -108,7 +108,37 @@ export function kindOfSegment(text: string): EvidenceKind | undefined {
   return NO_CHECK.test(body) ? undefined : KINDS.find(one => one.pattern.test(body))?.kind
 }
 
-export function evidenceKindsOf(command: string): EvidenceKind[] {
+// One shell argument: quoted (spaces allowed) or bare.
+const ARG = String.raw`("[^"]*"|'[^']*'|\S+)`
+
+// Whether a command runs its checks somewhere else than the project: a `cd` or `pushd` to a path outside the root (absolute, `~`, `-`, `$VAR`, `..`),
+// or a `--prefix`, `--cwd`, `--dir` or `-C` that names one. A folder inside the project (`cd sub && npm test`) is the project.
+export function leavesProject(command: string, root: string): boolean {
+  const top = root.replace(/\/+$/, '')
+  const outside = (raw: string): boolean => {
+    const path = raw.replace(/^["']|["']$/g, '')
+    if (path === '') return false
+    if (/^[~$]/.test(path) || path === '-' || /(^|\/)\.\.(\/|$)/.test(path)) return true
+    if (path.startsWith('/')) return !(path === top || path.startsWith(`${top}/`))
+
+    return false
+  }
+  for (const segment of segmentsOf(shellOf(command))) {
+    const body = bodyOf(segment.text)
+    if (/^(?:cd|pushd)$/.test(body)) return true
+    const cd = new RegExp(`^(?:cd|pushd)\\s+(?:--\\s+)?${ARG}`).exec(body)
+    if (cd?.[1] !== undefined && outside(cd[1])) return true
+    // Every occurrence counts: the last of two --prefix is the one the tool uses.
+    for (const flag of body.matchAll(new RegExp(`(?:^|\\s)(?:--prefix|--cwd|--dir|-C)(?:=|\\s+)${ARG}`, 'g'))) {
+      if (flag[1] !== undefined && outside(flag[1])) return true
+    }
+  }
+
+  return false
+}
+
+export function evidenceKindsOf(command: string, root?: string): EvidenceKind[] {
+  if (root !== undefined && leavesProject(command, root)) return []
   const kinds = segmentsOf(shellOf(command)).map(one => kindOfSegment(one.text))
 
   return kinds.filter((kind, i): kind is EvidenceKind => kind !== undefined && kinds.indexOf(kind) === i)

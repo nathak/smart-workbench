@@ -21,7 +21,7 @@ Try it on the [sample project](examples/sample-project/README.md); review what i
 
 Claude Code on its own is fast. What it lacks on a long or risky task is a way to see, bound and check the work. SmartWorkbench adds that without changing how you talk to Claude.
 
-- **"Done" means checked, not claimed.** A done condition is Verified only by a real check that ran and passed (tests, build, typecheck, lint, CI); Claude's own words never count. A failure is not hidden by an older pass or by a passing lint run, and the Evidence tab shows, file by file, which changes have a check behind them and which have none.
+- **"Done" means checked, not claimed.** A done condition is Verified only by a real check that ran and passed (tests, build, typecheck, lint, CI); Claude's own words never count. A failure is not hidden by an older pass or by a passing lint run, and the Evidence tab shows, file by file, which changes have a check behind them and which have none (a passing lint run is not a check behind a file; a test run that ran no test and a run in another folder do not count).
 - **The goal does not drift.** The locked goal, constraints and done conditions ride along with every prompt, so the hundredth turn still answers the first request. Claude can also set done conditions itself from your request; each is checked against what the project can actually run when it is set, and `Undo` takes them back.
 - **Risky calls meet a rule, not luck.** Pushes and deploys, possible secrets and remote scripts are asked; force pushes, `reset --hard` and `rm -r` are blocked, with the reason shown to Claude. Blocks and questions can go to an audit log you commit for the team. It is a regex-based workflow control, not a sandbox.
 - **Expensive models are spent where they pay off.** In team mode Sonnet builds, Haiku does the reading, and Opus is asked for a design before a big edit, a plan review, help after a repeated error and a check before the turn ends, not for the reading or the typing. Optional Codex adds an independent second opinion on the diff.
@@ -437,6 +437,9 @@ With `"audit": true` (or `{ "path": "logs/agent-audit.jsonl" }`, a path inside t
 ### How completion is judged
 
 - Only known verification commands that finish without error count as passing evidence. Interrupted or backgrounded runs are `Observed`.
+- A check counts for this project only when it runs in it: a `cd` or `pushd` to a folder outside the project (absolute, `~`, `-`, `$VAR`, `..`) or a `--prefix`, `--cwd`, `--dir` or `-C` that names one leaves it out (`cd sub && npm test` is fine).
+- A test run that says it ran no test (counts of zero, mocha's `0 passing`, go's `no tests to run`) is `Observed`, not a pass.
+- A file counts as checked after its last edit only by a passing test, type check, build or CI run. A passing lint run does not prove a file.
 - Claude's own words never make a condition `Verified`.
 - Evidence is kept as history and a condition follows the latest result (a failure is never overwritten by an older pass).
 - The task becomes `complete` only when every condition is Verified or Waived.
@@ -950,6 +953,9 @@ location / {
 ### 완료 판정
 
 - 종료 코드가 0인(오류 없는) 알려진 검증 명령만 성공 증거가 됩니다. 중단·백그라운드 실행은 `Observed`.
+- 검사는 이 프로젝트 안에서 실행됐을 때만 이 프로젝트의 증거입니다. 프로젝트 밖 폴더로 가는 `cd`·`pushd`(절대 경로, `~`, `-`, `$VAR`, `..`)나 그런 경로를 가리키는 `--prefix`, `--cwd`, `--dir`, `-C`가 있으면 증거에서 뺍니다(`cd sub && npm test`는 괜찮습니다).
+- 테스트를 하나도 돌리지 않았다고 말하는 실행(개수 0, mocha의 `0 passing`, go의 `no tests to run`)은 통과가 아니라 `Observed`입니다.
+- 마지막 수정 뒤에 통과한 테스트·타입 검사·빌드·CI만 그 파일을 검증된 것으로 칩니다. 린트 통과는 파일을 증명하지 않습니다.
 - Claude의 자연어 응답으로는 절대 `Verified`가 되지 않습니다.
 - 증거는 이력으로 쌓이고, 조건 상태는 최신 결과를 따릅니다(실패가 성공으로 덮이지 않음).
 - 모든 조건이 Verified 또는 Waived일 때만 `complete`가 됩니다.

@@ -93,6 +93,9 @@ export function lastCheckedEdit(changed: Changed): number | undefined {
   return times.length === 0 ? undefined : Math.max(...times)
 }
 
+// What a passing check may prove of a changed file: a test, a type check, a build or CI. A passing lint says nothing of what the code does.
+const PROVES = new Set<string>(['test', 'typecheck', 'build', 'ci'])
+
 export type Coverage = {
   path: string
   hunks: Hunk[]
@@ -129,7 +132,7 @@ export function coverageOf(changed: Changed, evidence: readonly EvidenceRecord[]
     // A failure that a later run of its kind left undecided is no longer shown as failing, and still keeps the file from counting as proven.
     // (Only when the last verdict of that kind was the failure: one a passing run already resolved is history.)
     const isCleared = latest.some(one => one.ok === null && [...after].reverse().find(two => two.kind === one.kind && two.ok !== null)?.ok === false)
-    const provenBy = [...after].reverse().find(one => one.ok === true)
+    const provenBy = [...after].reverse().find(one => one.ok === true && PROVES.has(one.kind))
     const failedBy = failing[failing.length - 1]
     const state = failing.length > 0 ? 'failing' : isCleared || !provenBy ? 'unproven' : 'proven'
 
