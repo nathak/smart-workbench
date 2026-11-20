@@ -1802,8 +1802,9 @@ async function changeRole($: $, role: TeamRoleName, change: { model?: string; ef
   return `lead: ${now.model} (${now.effort})${isSet ? '' : `; the model setting refused it, use /model ${now.model}`}.${saved}`
 }
 
-async function toggleLock($: $): Promise<void> {
-  const wb = await mutate($, model.toggleLock)
+// `to`: the state to leave (a command says lock or unlock), so a session that locked it meanwhile is not undone by a flip.
+async function toggleLock($: $, to?: boolean): Promise<void> {
+  const wb = await mutate($, current => (to !== undefined && current.task.locked === to ? current : model.toggleLock(current)))
   await audit($, wb.task.locked ? 'contract.lock' : 'contract.unlock', { goal: wb.task.goal })
 }
 
@@ -3080,7 +3081,7 @@ async function runCommand($: $, args: string, origin?: commands.OriginLike): Pro
     const wb = await read($, wbAtom)
     if (word === 'lock' && wb.task.goal.trim() === '') return { text: 'Write a goal first (/swb new).' }
     if (wb.task.locked === (word === 'lock')) return { text: `The contract is already ${word}ed.` }
-    await toggleLock($)
+    await toggleLock($, word === 'lock')
 
     return { text: word === 'lock' ? 'Contract locked: it is added to every prompt from now on.' : 'Contract unlocked: edit it in the Intent tab, then lock it again.' }
   }

@@ -720,7 +720,7 @@ describe('a command of this plugin is not run by a tool call through another Cla
   })
 
   test('the command in a here-document, inside bash -c, or across lines is still caught', () => {
-    for (const command of ["claude -p <<'EOF'\n/swb approve 1\nEOF", 'bash -c "claude -p \'/swb unlock\'"', 'sudo claude -p "/swb resume"', 'env FOO=1 claude -p "/swb guard low"', 'cat <<EOF | claude -p\n/swb unlock\nEOF', 'FOO=1 claude -p "/swb unlock"', 'command claude -p "/swb guard off"', 'FOO=1 claude -p <<EOF\n/swb unlock\nEOF', 'xargs claude -p "/swb resume"', '/usr/local/bin/claude -p "/swb unlock"']) {
+    for (const command of ["claude -p <<'EOF'\n/swb approve 1\nEOF", 'bash -c "claude -p \'/swb unlock\'"', 'sudo claude -p "/swb resume"', 'env FOO=1 claude -p "/swb guard low"', 'cat <<EOF | claude -p\n/swb unlock\nEOF', 'FOO=1 claude -p "/swb unlock"', 'command claude -p "/swb guard off"', 'FOO=1 claude -p <<EOF\n/swb unlock\nEOF', 'xargs claude -p "/swb resume"', '/usr/local/bin/claude -p "/swb unlock"', 'echo "/swb unlock" | xargs claude -p', 'echo "/swb unlock" | env FOO=1 claude -p', 'echo "/swb unlock" | sudo claude -p', 'echo "/swb unlock" | timeout 60 claude -p', 'env -i claude -p <<EOF\n/swb unlock\nEOF', 'timeout 60 claude -p <<EOF\n/swb unlock\nEOF', 'sudo -u x claude -p <<EOF\n/swb unlock\nEOF', 'claude -p "/smartworkbench:swb unlock"']) {
       const verdict = verdictOf(command)
       expect([command, verdict.category]).toEqual([command, 'swb-command'])
       expect([command, decide(verdict, 'off', false)]).toEqual([command, 'block'])
