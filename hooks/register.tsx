@@ -16,6 +16,7 @@ import { coverageOf, hunkLabel, lastCheckedEdit, lastEdit as lastAnyEdit, parseD
 import { checkOutcome, completionOf, evidenceKindsOf, expectText, isStale, judgeOf, latestOf, markOf, outcomeFromOutput, statusOf, turnSummary } from './evidence'
 import { canSet, checkExpectInput, EXPECT_DESCRIPTION, EXPECT_TOOL, expectOf, ranNoTests, readTestRun } from './expect'
 import { affectsChecks, categoryOf, suggestionsOf } from './files'
+import * as commands from './commands'
 import * as model from './model'
 import * as suggest from './suggest'
 import * as vhdb from './vhdb'
@@ -50,6 +51,13 @@ const HELP = [
   '  /smartworkbench run        open the Run tab',
   '  /smartworkbench verify     open the Evidence tab (also: evidence)',
   '  /smartworkbench lock | unlock   lock the contract (added to every prompt) or unlock it to edit',
+  '  /smartworkbench goal <text> | goal clear   set or clear the goal',
+  '  /smartworkbench constraint add [s:]<text> | remove <n> | on|off <n> | list   (n: the number in the list, or the id)',
+  '  /smartworkbench nongoal add <text> | remove <n> | list',
+  '  /smartworkbench done add <text> [--link test|build|typecheck|lint|ci|none] | remove <n> | list',
+  '  /smartworkbench pin <path[:a-b]> | pin note <text> | pin list | unpin <n>',
+  '  /smartworkbench proposals | approve <n> [--locked] | reject <n>   decide a change Claude proposed',
+  '  /smartworkbench pause | resume   pause the guard (every call that is not low-risk is asked again) or resume it',
   '  /smartworkbench team [on|off]   team mode: Opus designs and reviews, Sonnet builds, Haiku explores',
   '  /smartworkbench team <lead|explorer|advisor> <model> [effort]   set a role\'s model and effort',
   '  /smartworkbench team codex on|off|check|review on|off|rescue on|off   optional Codex second opinion',
@@ -1447,17 +1455,26 @@ async function propose($: $, input: Record<string, unknown>): Promise<{ result: 
   return { result: `recorded as ${proposal.id}: the user will approve or reject it. Keep working within the current contract until they decide.` }
 }
 
-async function settleProposal($: $, id: string, approve: boolean): Promise<void> {
+// `canApply` is asked of the state the decision is written to (the one a mutate has just read, which may hold another session's lock); false leaves it alone. Returns whether it was applied.
+async function settleProposal($: $, id: string, approve: boolean, by?: string, canApply?: (wb: Workbench) => boolean): Promise<boolean> {
   const before = (await read($, wbAtom)).proposals?.find(one => one.id === id)
   // Decided inside the update, so a decision made meanwhile (the panel, the app) is not audited twice.
   let isDecided = false
+  let isRefused = false
   await mutate($, wb => {
+    if (canApply && !canApply(wb)) {
+      isRefused = true
+      return wb
+    }
     isDecided = (wb.proposals ?? []).some(one => one.id === id && one.status === 'open')
     return model.decideProposal(wb, id, approve)
   })
+  if (isRefused) return false
   if (before && isDecided) {
-    await audit($, approve ? 'contract.proposal-approved' : 'contract.proposal-rejected', { change: before.change, text: before.text ?? before.target ?? '' })
+    await audit($, approve ? 'contract.proposal-approved' : 'contract.proposal-rejected', { change: before.change, text: before.text ?? before.target ?? '', ...(by ? { by } : {}) })
   }
+
+  return true
 }
 
 // Quick actions on a failed tool row: hand it back to Claude, or count it as a check by hand.
@@ -2697,10 +2714,222 @@ async function chooseGuard($: $, wanted: GuardProfile, from = ''): Promise<boole
   return true
 }
 
-async function runCommand($: $, args: string): Promise<{ text: string }> {
+// The contract words of /swb that need no panel and no question (hooks/commands.ts): what each prints is one line, or a list. A command that
+// only reads works from any origin; one that changes the contract, pauses the guard or rejects a proposal runs only for the person (or their
+// host, or their Remote Control client); approving a change and resuming the guard, which make the guard watch less or change what was
+// locked, run only for the person or their host, and a Remote Control client is asked first (where it can be).
+type Reply = { text: string; exitCode?: number }
+const fail = (text: string): Reply => ({ text, exitCode: 1 })
+const done = (text: string): Reply => ({ text, exitCode: 0 })
+
+async function contractCommand($: $, word: string, rest: string, origin: commands.OriginLike): Promise<Reply> {
+  const kind = commands.originKind(origin)
+  const wb = await read($, wbAtom)
+  const sub = commands.splitWord(rest)
+  const cut80 = (text: string): string => model.cut(redact(text.replace(/\s+/g, ' ')), 80)
+  const reads = (word === 'constraint' && (sub.word === '' || sub.word === 'list')) || (word === 'nongoal' && (sub.word === '' || sub.word === 'list')) || (word === 'done' && (sub.word === '' || sub.word === 'list')) || (word === 'pin' && (sub.word === '' || sub.word === 'list')) || word === 'proposals'
+
+  if (reads) {
+    if (word === 'constraint') return done(commands.listed('Constraints', commands.constraintLines(wb.task), 'No constraints.'))
+    if (word === 'nongoal') return done(commands.listed('Non-goals', commands.nonGoalLines(wb.task), 'No non-goals.'))
+    if (word === 'done') return done(commands.listed('Done conditions', commands.conditionLines(wb.task), 'No done conditions.'))
+    if (word === 'pin') return done(commands.listed('Pins', commands.pinLines(wb.context.pins), 'No pins.'))
+
+    return done(commands.listed('Open proposals', commands.proposalLines(wb), 'No open proposals.'))
+  }
+
+  // Approving a change and resuming the guard make the guard watch less or change what was locked.
+  const loosens = word === 'approve' || word === 'resume'
+  if (loosens ? !commands.isPerson(kind) && !(kind === 'bridge' && isAskable) : !commands.mayEdit(kind)) return fail(commands.refused(word, kind))
+  if (loosens && kind === 'bridge') {
+    const answer = await $.ui.ask(`SmartWorkbench: ${word === 'resume' ? 'Resume the guard' : 'Approve a change to the contract'} (asked from Remote Control)?`, { header: 'Guard', options: ['Allow', 'Cancel'] }).catch(() => 'Cancel')
+    if (answer !== 'Allow') return fail(`Not done: ${word} was not allowed.`)
+  }
+  const locked = (): Reply | undefined => (wb.task.locked ? fail(commands.LOCKED) : undefined)
+
+  if (word === 'goal') {
+    const isClear = rest.trim() === 'clear'
+    if (rest.trim() === '') return fail('Usage: /swb goal <text> | goal clear')
+    const lockedNow = locked()
+    if (lockedNow) return lockedNow
+    const text = isClear ? '' : rest.trim().replace(/\s+/g, ' ')
+    const next = await mutate($, current => model.setGoal(current, text))
+    if (next.task.goal !== text.slice(0, 500)) return fail(commands.LOCKED)
+    await audit($, 'contract.goal', { by: kind, goal: isClear ? '' : text })
+
+    return done(isClear ? 'Goal cleared.' : `Goal set: "${cut80(text)}".`)
+  }
+
+  if (word === 'constraint') {
+    const lockedNow = locked()
+    if (lockedNow) return lockedNow
+    if (sub.word === 'add') {
+      if (sub.rest === '') return fail('Usage: /swb constraint add [s:]<text>')
+      const next = await mutate($, current => model.addConstraint(current, sub.rest))
+      const made = next.task.constraints[next.task.constraints.length - 1]
+      if (next.task.constraints.length === wb.task.constraints.length || !made) return fail('Nothing added: the constraint is empty or the contract is locked.')
+      await audit($, 'contract.constraint-add', { by: kind, text: made.text, priority: made.priority })
+
+      return done(`Constraint ${next.task.constraints.length} added (${made.priority === 'soft' ? 'soft' : 'hard'}): "${cut80(made.text)}".`)
+    }
+    if (sub.word === 'remove' || sub.word === 'on' || sub.word === 'off') {
+      const ref = commands.refIndex(sub.rest, wb.task.constraints.map(one => one.id), 'constraint', '/swb constraint list')
+      if ('error' in ref) return fail(ref.error)
+      const one = wb.task.constraints[ref.index]
+      if (!one) return fail('No such constraint.')
+      if (sub.word === 'remove') {
+        await mutate($, current => model.removeConstraint(current, one.id))
+        await audit($, 'contract.constraint-remove', { by: kind, text: one.text })
+
+        return done(`Constraint ${ref.index + 1} removed: "${cut80(one.text)}".`)
+      }
+      if (one.isActive === (sub.word === 'on')) return done(`Constraint ${ref.index + 1} is already ${sub.word}.`)
+      await mutate($, current => model.toggleConstraint(current, one.id))
+      await audit($, 'contract.constraint-toggle', { by: kind, text: one.text, on: sub.word === 'on' })
+
+      return done(`Constraint ${ref.index + 1} ${sub.word}.`)
+    }
+
+    return fail('Usage: /swb constraint add [s:]<text> | remove <n> | on|off <n> | list')
+  }
+
+  if (word === 'nongoal') {
+    const lockedNow = locked()
+    if (lockedNow) return lockedNow
+    if (sub.word === 'add') {
+      if (sub.rest === '') return fail('Usage: /swb nongoal add <text>')
+      const next = await mutate($, current => model.addNonGoal(current, sub.rest))
+      if (next.task.nonGoals.length === wb.task.nonGoals.length) return fail('Nothing added: the non-goal is empty or the contract is locked.')
+      await audit($, 'contract.nongoal-add', { by: kind, text: sub.rest })
+
+      return done(`Non-goal ${next.task.nonGoals.length} added: "${cut80(sub.rest)}".`)
+    }
+    if (sub.word === 'remove') {
+      const ref = commands.refIndex(sub.rest, wb.task.nonGoals.map(() => ''), 'non-goal', '/swb nongoal list')
+      if ('error' in ref) return fail(ref.error)
+      const text = wb.task.nonGoals[ref.index] ?? ''
+      await mutate($, current => model.removeNonGoal(current, ref.index))
+      await audit($, 'contract.nongoal-remove', { by: kind, text })
+
+      return done(`Non-goal ${ref.index + 1} removed.`)
+    }
+
+    return fail('Usage: /swb nongoal add <text> | remove <n> | list')
+  }
+
+  if (word === 'done') {
+    const lockedNow = locked()
+    if (lockedNow) return lockedNow
+    if (sub.word === 'add') {
+      const parsed = commands.parseDoneAdd(sub.rest)
+      if ('error' in parsed) return fail(parsed.error)
+      // The same checks that set_done_conditions applies: the text, and a link only to a kind the project has.
+      const { kinds, checks } = await projectKinds($)
+      const checked = suggest.checkAutoInput({ goal: 'x', conditions: [{ text: parsed.text, ...(parsed.link && parsed.link !== 'none' ? { link: parsed.link } : {}) }] }, kinds, checks)
+      if (!checked.ok) return fail(`Not added: ${checked.reason}.`)
+      const link = checked.value.conditions[0]?.link
+      const next = await mutate($, current => model.addCondition(current, parsed.text, link ?? null))
+      const made = next.task.doneConditions[next.task.doneConditions.length - 1]
+      if (next.task.doneConditions.length === wb.task.doneConditions.length || !made) return fail('Nothing added: the contract is locked.')
+      await audit($, 'contract.condition-add', { by: kind, id: made.id, text: made.text, link: made.link ?? 'none' })
+
+      return done(`Done condition ${made.id} added (${made.link ?? 'by hand'}): "${cut80(made.text)}".`)
+    }
+    if (sub.word === 'remove') {
+      const ref = commands.refIndex(sub.rest, wb.task.doneConditions.map(one => one.id), 'done condition', '/swb done list')
+      if ('error' in ref) return fail(ref.error)
+      const one = wb.task.doneConditions[ref.index]
+      if (!one) return fail('No such done condition.')
+      await mutate($, current => model.removeCondition(current, one.id))
+      await audit($, 'contract.condition-remove', { by: kind, id: one.id, text: one.text })
+
+      return done(`Done condition ${one.id} removed.`)
+    }
+
+    return fail('Usage: /swb done add <text> [--link test|build|typecheck|lint|ci|none] | remove <n> | list')
+  }
+
+  if (word === 'pin') {
+    if (sub.word === 'note') {
+      if (sub.rest === '') return fail('Usage: /swb pin <path[:a-b]> | pin note <text> | unpin <n>')
+      const next = await mutate($, current => model.pinNote(current, sub.rest))
+      if (next.context.pins.length === wb.context.pins.length) return fail('Nothing pinned.')
+      await audit($, 'context.pin-note', { by: kind })
+
+      return done(`Note pinned (${next.context.pins.length}).`)
+    }
+    const { path, lines } = parsePinSpec(rest)
+    if (path === '') return fail('Usage: /swb pin <path[:a-b]> | pin note <text> | unpin <n>')
+    const inside = model.relativeToRoot(path, await $.session.root())
+    const wanted = inside === undefined ? rest : `${inside}${lines ? `:${lines.from}-${lines.to}` : ''}`
+    const refusal = model.pinRefusal(wb, wanted)
+    if (refusal) return fail(`Not pinned: ${refusal.message}`)
+    const next = await mutate($, current => model.pinFile(current, wanted))
+    await audit($, 'context.pin', { by: kind, path: wanted })
+
+    return done(`Pinned ${wanted} (${next.context.pins.length}).`)
+  }
+
+  if (word === 'unpin') {
+    const ref = commands.refIndex(rest, wb.context.pins.map(one => one.id), 'pin', '/swb pin list')
+    if ('error' in ref) return fail(ref.error)
+    const one = wb.context.pins[ref.index]
+    if (!one) return fail('No such pin.')
+    await mutate($, current => model.unpin(current, one.id))
+    await audit($, 'context.unpin', { by: kind })
+
+    return done(`Unpinned ${ref.index + 1}: ${commands.pinText(one)}.`)
+  }
+
+  if (word === 'approve' || word === 'reject') {
+    const flagged = /(?:^|\s)--locked(?=\s|$)/.test(rest)
+    const target = rest.replace(/(?:^|\s)--locked(?=\s|$)/, ' ').trim()
+    const open = commands.openProposals(wb)
+    const ref = commands.refIndex(target, open.map(one => one.id), 'proposal', '/swb proposals')
+    if ('error' in ref) return fail(ref.error)
+    const one = open[ref.index]
+    if (!one) return fail('No such proposal.')
+    if (word === 'reject') {
+      await settleProposal($, one.id, false, kind)
+
+      return done(`Proposal ${one.id} rejected.`)
+    }
+    // A change to a locked contract is a larger step than one to an open one: the person confirms it, or says so with --locked where nobody can be asked.
+    let confirmed = flagged
+    if (wb.task.locked && !flagged) {
+      if (!isAskable) return fail(`The contract is locked and approving changes it: run /swb approve ${ref.index + 1} --locked to confirm.`)
+      const answer = await $.ui.ask(`Approve this change to the locked contract: ${commands.proposalText(one)}?`, { header: 'Contract', options: ['Approve', 'Cancel'] }).catch(() => 'Cancel')
+      if (answer !== 'Approve') return fail('Not approved.')
+      confirmed = true
+    }
+    // Checked again on the state the decision is written to: another session may have locked the contract since this one loaded it.
+    const applied = await settleProposal($, one.id, true, kind, current => confirmed || !current.task.locked)
+    if (!applied) return fail(`The contract is locked (another session may have locked it) and approving changes it: run /swb approve ${ref.index + 1} --locked to confirm.`)
+    const after = (await read($, wbAtom)).proposals?.find(item => item.id === one.id)
+    if (after?.status !== 'approved') return fail(`Proposal ${one.id} was already decided.`)
+
+    return done(`Proposal ${one.id} approved: ${commands.proposalText(one)}.`)
+  }
+
+  if (word === 'pause' || word === 'resume') {
+    const on = word === 'pause'
+    if (wb.execution.isPaused === on) return done(`The guard is already ${on ? 'paused' : 'running'}.`)
+    // The target state, not a flip, as the desktop app's pause is.
+    await mutate($, current => (current.execution.isPaused === on ? current : model.togglePause(current)))
+    await audit($, 'guard.pause', { on, by: kind })
+
+    return done(on ? 'Guard paused: every call that is not low-risk is asked about again until /swb resume.' : 'Guard resumed.')
+  }
+
+  return fail(`Unknown contract command "${word}".`)
+}
+
+async function runCommand($: $, args: string, origin?: commands.OriginLike): Promise<Reply> {
   const word = (args.trim().split(/\s+/)[0] ?? '').toLowerCase()
 
   if (word === 'live') return liveCommand($, args.trim().slice(word.length))
+
+  if (commands.CONTRACT_WORDS.has(word)) return contractCommand($, word, args.trim().slice(word.length).trim(), origin)
 
   if (word === '' || Object.hasOwn(TAB_ARGS, word)) {
     const isPlaced = await openPane($, TAB_ARGS[word])
@@ -3760,7 +3989,7 @@ export const register: Register = on => {
     bgAgents.clear()
     ledger = undefined
     await setLive($, current => ({ ...current, loop: undefined })).catch(() => undefined)
-    const argumentHint = '[new|suggest|team|advise|loop|live|lock|unlock|intent|context|run|verify|status|preview|save|load|templates|export|guard|ledger|vhdb|scope|notify|why|policy|ci|issue|share|pickup|audit|clear]'
+    const argumentHint = '[new|goal|constraint|nongoal|done|pin|unpin|proposals|approve|reject|pause|resume|suggest|team|advise|loop|live|lock|unlock|intent|context|run|verify|status|preview|save|load|templates|export|guard|ledger|vhdb|scope|notify|why|policy|ci|issue|share|pickup|audit|clear]'
     const description = 'SmartWorkbench: task contract, context pins, guard and evidence'
     await $.command.register({ name: 'smartworkbench', description, argumentHint })
     await $.command.register({ name: 'swb', description, argumentHint })
@@ -3873,9 +4102,9 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('command.run', { command: 'smartworkbench' }, async ($, e) => runCommand($, e.args))
-  on('command.run', { command: 'swb' }, async ($, e) => runCommand($, e.args))
-  on('command.run', { command: 'workbench' }, async ($, e) => runCommand($, e.args))
+  on('command.run', { command: 'smartworkbench' }, async ($, e) => runCommand($, e.args, e.origin))
+  on('command.run', { command: 'swb' }, async ($, e) => runCommand($, e.args, e.origin))
+  on('command.run', { command: 'workbench' }, async ($, e) => runCommand($, e.args, e.origin))
 
   // Adds the locked contract and the pins as context the model alone reads;
   // the prompt text is left as typed. On failure the prompt goes through unchanged.

@@ -99,6 +99,18 @@ const BASH_RULES: readonly Rule[] = [
     reason: 'approves the vhdb upload, which only the person may do with /swb vhdb on',
   },
   {
+    // Second of all the rules, after the upload approval: a chained command (git reset --hard; claude -p "/swb unlock") must not take an earlier rule that the off profile relaxes.
+    // A slash command of this plugin (/swb ...) is typed by the person or sent by their host; it can approve a change to the locked contract,
+    // resume the guard, unlock. A model that starts another Claude session (claude -p "/swb approve 1", echo "/swb unlock" | claude -p) would
+    // be the one typing it, so no tool call does that. A barrier against an accident or a careless command, not a sandbox.
+    category: 'swb-command',
+    risk: 'high',
+    policy: 'block',
+    raw: true,
+    pattern: /(?:\bclaude(?:-code)?\b|claude-code\b)[^\n]*(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|["']|$)|(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|["']|$)[^\n]*\|\s*(?:\S*\/)?claude\b/i,
+    reason: 'runs a command of this plugin through another Claude session, which only the person may type',
+  },
+  {
     category: 'vhdb-config',
     risk: 'high',
     policy: 'ask',
@@ -458,7 +470,7 @@ export function classify(tool: string, input: unknown): Verdict {
 }
 
 // Asked even under the permissive profile.
-export const ALWAYS_ASK = new Set(['desktop-channel', 'project-rule', 'secret-output', 'secret-file', 'guard-policy', 'runs-later', 'mcp-deploy', 'remote-exec', 'codex-send', 'codex-write', 'codex-transfer', 'vhdb-approval', 'vhdb-config'])
+export const ALWAYS_ASK = new Set(['desktop-channel', 'swb-command', 'project-rule', 'secret-output', 'secret-file', 'guard-policy', 'runs-later', 'mcp-deploy', 'remote-exec', 'codex-send', 'codex-write', 'codex-transfer', 'vhdb-approval', 'vhdb-config'])
 
 const PROFILE_RANK: Record<GuardProfile, number> = { off: -1, permissive: 0, balanced: 1, strict: 2 }
 
@@ -472,7 +484,7 @@ export function decide(verdict: Verdict, profile: GuardProfile, isPaused: boolea
   // Off: nothing the built-in rules find is stopped. What a project rule asked for still holds, so does the pause switch,
   // and a change to the guard file is still asked (or the rules could be deleted without anyone seeing it).
   if (profile === 'off') {
-    if (verdict.category === 'desktop-channel' || verdict.category === 'vhdb-approval') return 'block'
+    if (verdict.category === 'desktop-channel' || verdict.category === 'vhdb-approval' || verdict.category === 'swb-command') return 'block'
     // Where the vhdb upload goes, or its token, is asked even here: changing it while the upload is on is turning it on anew.
     if (verdict.category === 'vhdb-config') return verdict.rule === 'block' || verdict.policy === 'block' ? 'block' : 'ask'
     // First, so a rule inside the guard file cannot allow edits of the guard file.

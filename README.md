@@ -73,6 +73,13 @@ To use the panel from the keyboard, focus it with `ctrl+x tab` (or click it). Ho
 | `/swb new` | Start a new task contract |
 | `/swb suggest [add\|undo]` | List done conditions offered from the project's checks and the goal's wording; `add` adds them all, `undo` removes what Claude set |
 | `/swb lock` · `/swb unlock` | Lock or unlock the contract |
+| `/swb goal <text>` · `goal clear` | Set or clear the goal (works where there is no panel: `claude -p`, an Agent SDK host) |
+| `/swb constraint add [s:]<text>` · `remove <n>` · `on\|off <n>` · `list` | Manage constraints by their number in the list or by id |
+| `/swb nongoal add <text>` · `remove <n>` · `list` | Manage non-goals |
+| `/swb done add <text> [--link test\|build\|typecheck\|lint\|ci\|none]` · `remove <n>` · `list` | Manage done conditions; a link is checked against the project like `set_done_conditions` does |
+| `/swb pin <path[:a-b]>` · `pin note <text>` · `pin list` · `unpin <n>` | Manage pins |
+| `/swb proposals` · `approve <n> [--locked]` · `reject <n>` | List the changes Claude proposed, and decide them |
+| `/swb pause` · `resume` | Pause the guard (every call that is not low-risk is asked again) or resume it |
 | `/swb team [on\|off]` | Team mode: Opus designs and reviews, Sonnet builds, Haiku explores; opens the Team tab |
 | `/swb live [port\|stop\|off] [--no-prompts]` | Start or stop (`stop` or `off`) the live web view of the request flow |
 | `/swb loop <count\|inf> <item>[; <item>...]` · `stop` · `status` | Repeat a task; see *Loop* |
@@ -108,6 +115,11 @@ Starts a fresh task contract and opens the Intent tab; when the project guard fi
 Done conditions are never made without you, but they are offered. The checks at the project root are read at session start and by `/swb new` (`package.json` scripts, pytest/mypy/ruff config, `Cargo.toml`, `go.mod`, `gradlew`, `pom.xml`, `Makefile` targets, a Claude Code plugin's own `claude plugin test`/`validate`; the root only, one check per kind), and each becomes a condition such as `Tests pass: npm test`, already linked to that kind of check, so running the command puts a result on it. The goal's wording adds two that no command can verify, with no link: a review request (`review`, `리뷰`, `검토`) and a count of two or more (`100 times`, `100번`); mark those with Verify. The Intent tab lists them under **SUGGESTED** with `Add`, `Hide` and `Add all`; `/swb suggest` prints them and `/swb suggest add` adds them all. Nothing is offered once the contract is locked, nor what it already says. A condition with no linked check shows `by hand` and the status says so. `/swb new` only tells how many are on offer.
 
 Claude sets them for you, for the task at hand. While the contract is open and has no done condition, each prompt you type (the first three of a task) carries a short reminder, and for a request that changes files Claude calls `set_done_conditions` once: a one-line goal (used only if there is none) and 1 to 4 conditions that would prove *this* request is done. The tool checks them against the project **at that moment**: a condition may be linked to `test`, `typecheck`, `lint`, `build` or `ci` only if the project has that check, otherwise the whole call is refused with the list of checks found, so a condition never says "tests pass" with nothing to prove it. A condition no command proves (a document, a count, a review) carries no link and is marked with Verify. It works only on an unlocked contract with no condition (anything else goes through `propose_contract_change`), never from a subagent, and never locks the contract: you can edit it, undo it (`Undo` in the Intent tab or `/swb suggest undo`, which also removes the goal it wrote) or lock it. Questions and chat get no reminder. The `Add` buttons and `/swb suggest add` read the project root again when pressed and add only what still applies.
+
+#### Contract commands without a panel
+`/swb goal`, `constraint`, `nongoal`, `done`, `pin`, `unpin`, `proposals`, `approve`, `reject`, `pause` and `resume` do what the Intent and Context tabs do, with no panel and no question, so a session in a host that has none (`claude -p`, the Agent SDK) can use them. Each prints one line (a list for `list`, `proposals` and a bare `pin`/`constraint`/`nongoal`/`done`), and in a run with no one to ask the command ends with exit code 0 or 1. An item is named by its number in the list that was shown (from 1) or by its id (`c-…`, `dc-3`, `pr-…`); a number moves when another item is removed, so the id is the safer name in a script. A locked contract refuses `goal`, `constraint`, `nongoal` and `done` (unlock it, or approve a proposal); pins are not part of the lock. `done add` reads `--link` only at the end of the text and applies the checks `set_done_conditions` does (a link only to a kind the project has; no link means a condition you mark by hand). `pin note` makes a note; a file called `note` is `pin ./note`. All of them are written to the audit log with who ran them.
+
+Who may run what: the person at the prompt and a host that runs their session (`claude -p`, the Agent SDK) may run all of them; a Remote Control client may edit and pause and reject, and is asked before `approve` or `resume`; any other origin (another plugin, a task notification, a scheduled prompt) may only list. `approve` of a change to a locked contract is asked (`Approve` / `Cancel`), or, where nobody can be asked, needs `--locked`: `/swb approve 1 --locked`. A tool call cannot type these for the model: a Bash command that starts another Claude session with a `/swb` command (`claude -p "/swb approve 1"`, `echo "/swb unlock" | claude -p`) is blocked in every profile, and a project `allow` rule cannot loosen that. Like the rest of the guard it is a regular expression, not a sandbox: a script written to a file and run, or a session started some other way, is not seen.
 
 #### `/swb lock` · `/swb unlock`
 Lock the contract (it is added to every prompt from then on) or unlock it to edit; the same as the Intent tab's `Lock` button, handy from the keyboard or a remote surface. Locking needs a goal.
@@ -600,6 +612,13 @@ claude plugin update smartworkbench
 | `/swb new` | 새 작업 계약 시작 |
 | `/swb suggest [add\|undo]` | 프로젝트의 점검 명령과 목표 문구에서 제안한 완료 조건을 보여 줍니다. `add`는 전부 추가, `undo`는 Claude가 넣은 것을 지움 |
 | `/swb lock` · `/swb unlock` | 계약 잠금·해제 |
+| `/swb goal <text>` · `goal clear` | 목표 설정·삭제(패널이 없는 `claude -p`, Agent SDK 호스트에서도 동작) |
+| `/swb constraint add [s:]<text>` · `remove <n>` · `on\|off <n>` · `list` | 제약 관리(목록의 번호나 id로 지정) |
+| `/swb nongoal add <text>` · `remove <n>` · `list` | 하지 않을 일 관리 |
+| `/swb done add <text> [--link test\|build\|typecheck\|lint\|ci\|none]` · `remove <n>` · `list` | 완료 조건 관리. 링크는 `set_done_conditions`처럼 프로젝트에 있는 검사에만 걸 수 있음 |
+| `/swb pin <path[:a-b]>` · `pin note <text>` · `pin list` · `unpin <n>` | Pin 관리 |
+| `/swb proposals` · `approve <n> [--locked]` · `reject <n>` | Claude가 제안한 변경 목록과 승인·거절 |
+| `/swb pause` · `resume` | Guard 일시정지(낮은 위험이 아닌 모든 호출을 다시 묻습니다)·재개 |
 | `/swb team [on\|off]` | 팀 모드: Opus 설계·검토, Sonnet 구축, Haiku 탐색. Team 탭 열기 |
 | `/swb live [포트\|stop\|off] [--no-prompts]` | 요청 흐름 실시간 웹 화면 시작·종료(`stop`·`off`) |
 | `/swb loop <횟수\|inf> <항목>[; <항목>...]` · `stop` · `status` | 작업 반복. *루프* 참고 |
@@ -635,6 +654,11 @@ SmartWorkbench 패널을 마지막에 보던 탭으로 엽니다. 패널을 띄�
 완료 조건은 사용자 몰래 만들지 않고 제안만 합니다. 프로젝트 루트의 점검 명령을 세션 시작과 `/swb new`에서 읽고(`package.json` 스크립트, pytest·mypy·ruff 설정, `Cargo.toml`, `go.mod`, `gradlew`, `pom.xml`, `Makefile` 대상, Claude Code 플러그인 자체의 `claude plugin test`·`validate`. 루트만, 종류마다 하나), 각각을 `Tests pass: npm test` 같은 조건으로 제안합니다. 이미 그 종류의 점검에 연결돼 있어서 명령을 실행하면 결과가 붙습니다. 목표 문구에서는 명령으로 확인할 수 없는 조건 둘을 연결 없이 제안합니다. 리뷰 요청(`review`, `리뷰`, `검토`)과 2 이상의 횟수(`100 times`, `100번`)이고, Verify로 직접 표시합니다. Intent 탭의 **SUGGESTED**에 `Add`·`Hide`·`Add all` 버튼이 나오고, `/swb suggest`는 목록을 출력하며 `/swb suggest add`는 전부 추가합니다. 계약이 잠겨 있으면 제안하지 않고, 이미 있는 내용도 제안하지 않습니다. 연결된 점검이 없는 조건에는 `by hand`가 붙고 상태 출력도 알려 줍니다. `/swb new`는 제안 개수만 알려 줍니다.
 
 조건은 Claude가 지금 작업에 맞게 직접 넣습니다. 계약이 열려 있고 완료 조건이 하나도 없는 동안 사용자가 입력한 프롬프트(작업당 처음 3번)에 짧은 안내가 붙고, 파일을 바꾸는 요청이면 Claude가 `set_done_conditions`를 한 번 호출합니다. 한 줄 목표(목표가 없을 때만 사용)와 *이 요청*이 끝났음을 증명할 조건 1~4개입니다. 도구는 **호출 시점의** 프로젝트에 대조합니다. `test`·`typecheck`·`lint`·`build`·`ci`에 연결할 수 있는 것은 프로젝트에 그 점검이 실제로 있을 때뿐이고, 없으면 발견된 점검 목록과 함께 호출 전체를 거부하므로 증명할 방법이 없는 "테스트 통과" 조건은 생기지 않습니다. 명령으로 증명할 수 없는 조건(문서, 횟수, 리뷰)은 연결 없이 들어가고 Verify로 직접 표시합니다. 잠기지 않았고 조건이 없는 계약에서만 동작하고(그 밖은 `propose_contract_change`), 서브에이전트는 쓸 수 없으며, 계약을 잠그지 않습니다. 수정하거나 되돌리거나(Intent 탭 `Undo` 또는 `/swb suggest undo`, 도구가 쓴 목표도 함께 지움) 잠글 수 있습니다. 질문·대화에는 안내가 붙지 않습니다. `Add` 버튼과 `/swb suggest add`는 누를 때 프로젝트 루트를 다시 읽고 아직 유효한 것만 추가합니다.
+
+#### 패널 없이 쓰는 계약 명령
+`/swb goal`, `constraint`, `nongoal`, `done`, `pin`, `unpin`, `proposals`, `approve`, `reject`, `pause`, `resume`은 패널이 없고 질문도 없이 Intent·Context 탭이 하는 일을 합니다. 패널이 없는 호스트(`claude -p`, Agent SDK)의 세션에서 쓸 수 있습니다. 각 명령은 한 줄을 출력하고(`list`, `proposals`, 인자 없는 `pin`·`constraint`·`nongoal`·`done`은 목록), 물어볼 사람이 없는 실행에서는 종료 코드 0 또는 1로 끝납니다. 항목은 보여 준 목록의 번호(1부터)나 id(`c-…`, `dc-3`, `pr-…`)로 지정합니다. 다른 항목을 지우면 번호가 밀리므로 스크립트에서는 id가 안전합니다. 잠긴 계약은 `goal`, `constraint`, `nongoal`, `done`을 거절합니다(잠금을 풀거나 제안을 승인하세요). Pin은 잠금과 무관합니다. `done add`는 `--link`를 텍스트 끝에서만 읽고 `set_done_conditions`와 같은 검사를 합니다(프로젝트에 있는 종류에만 링크할 수 있고, 링크가 없으면 직접 표시하는 조건). `pin note`는 메모이며, 이름이 `note`인 파일은 `pin ./note`입니다. 모두 누가 실행했는지와 함께 감사 로그에 남습니다.
+
+누가 무엇을 실행할 수 있나: 프롬프트의 사람과 그 세션을 돌리는 호스트(`claude -p`, Agent SDK)는 모두 실행할 수 있고, Remote Control 클라이언트는 편집·`pause`·`reject`를 할 수 있으며 `approve`·`resume` 전에는 질문을 받습니다. 그 밖의 origin(다른 플러그인, 작업 알림, 예약된 프롬프트)은 목록 보기만 됩니다. 잠긴 계약에 대한 `approve`는 질문(`Approve` / `Cancel`)을 받거나, 물어볼 사람이 없으면 `--locked`가 필요합니다(`/swb approve 1 --locked`). 모델은 도구 호출로 이 명령을 입력할 수 없습니다. `/swb` 명령으로 다른 Claude 세션을 띄우는 Bash 명령(`claude -p "/swb approve 1"`, `echo "/swb unlock" | claude -p`)은 모든 프로필에서 차단되고, 프로젝트 `allow` 규칙으로 풀 수 없습니다. 다른 Guard 규칙처럼 정규식일 뿐 샌드박스가 아니어서, 파일로 써서 실행한 스크립트나 다른 방법으로 띄운 세션은 보지 못합니다.
 
 #### `/swb lock` · `/swb unlock`
 계약을 잠그거나(이때부터 매 프롬프트에 붙음) 편집하려고 잠금을 풉니다. Intent 탭의 `Lock` 버튼과 같고, 키보드나 원격 화면에서 쓰기 편합니다. 잠그려면 목표가 있어야 합니다.
