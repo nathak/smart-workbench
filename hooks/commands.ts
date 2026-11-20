@@ -11,12 +11,14 @@ const LINK_KINDS: readonly string[] = ['test', 'build', 'typecheck', 'lint', 'ci
 
 export type OriginLike = { kind: string } | undefined
 
-// A command run inside the plugin (no origin given) is the person's own.
-export const originKind = (origin: OriginLike): string => origin?.kind ?? 'composer'
+// A host that gives no origin is not taken for the person: the command only reads.
+export const originKind = (origin: OriginLike): string => origin?.kind ?? 'unknown'
 // The person at the prompt, or the host that runs their session (claude -p, the Agent SDK): may do everything.
 export const isPerson = (kind: string): boolean => kind === 'composer' || kind === 'sdk'
 // Also the person's Remote Control client: may edit the contract, pause and reject, but is asked before approving a change or resuming the guard.
 export const mayEdit = (kind: string): boolean => isPerson(kind) || kind === 'bridge'
+
+export const RANK: Record<string, number> = { off: -1, permissive: 0, balanced: 1, strict: 2 }
 
 export const LOCKED = 'The contract is locked; unlock it (/swb unlock) to edit it, or approve a proposal.'
 

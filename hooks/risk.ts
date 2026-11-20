@@ -107,7 +107,8 @@ const BASH_RULES: readonly Rule[] = [
     risk: 'high',
     policy: 'block',
     raw: true,
-    pattern: /(?:\bclaude(?:-code)?\b|claude-code\b)[^\n]*(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|["']|$)|(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|["']|$)[^\n]*\|\s*(?:\S*\/)?claude\b/i,
+    // claude at a command position (or in a quoted bash -c), then the command anywhere after it, across lines (a here-document); or the command piped into claude.
+    pattern: /(?:(?:^|[;&|(`\n"']|\$\()\s*(?:(?:sudo|exec|time|nohup|env(?:\s+\S+=\S+)*)\s+)*(?:\S*\/)?claude(?:-code)?\b|\bclaude-code\b)[\s\S]*?(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|["']|$)|(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|["']|$)[^\n]*\|\s*(?:\S*\/)?claude\b/i,
     reason: 'runs a command of this plugin through another Claude session, which only the person may type',
   },
   {

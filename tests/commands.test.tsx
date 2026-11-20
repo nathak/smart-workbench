@@ -13,7 +13,9 @@ const PLUGIN_ORIGIN = { origin: { kind: 'plugin' }, presentation: { isFullscreen
 test('who may do what: the person and their host everything, a Remote Control client edits but is asked before it loosens, the rest only read', () => {
   expect([isPerson('composer'), isPerson('sdk'), isPerson('bridge'), isPerson('plugin')]).toEqual([true, true, false, false])
   expect([mayEdit('composer'), mayEdit('sdk'), mayEdit('bridge'), mayEdit('plugin'), mayEdit('task-notification'), mayEdit('unclassified')]).toEqual([true, true, true, false, false, false])
-  expect(originKind(undefined)).toBe('composer')
+  // A host that gives no origin is not taken for the person.
+  expect(originKind(undefined)).toBe('unknown')
+  expect([isPerson('unknown'), mayEdit('unknown')]).toEqual([false, false])
 })
 
 test('an item is named by its number in the list or by its id, and a wrong one is said', () => {
@@ -195,4 +197,46 @@ test('an approval is checked against the contract as it is written: a lock anoth
   expect(workbench().proposals?.[0]?.status).toBe('open')
   expect(workbench().task.constraints.length).toBe(0)
   expect((await run('approve 1 --locked')).text).toBe('Proposal pr-a approved: add constraint: "Keep it simple".')
+})
+
+test('unlock and a lower guard level need the person or their host like resume does; a higher level and lock need nobody', async ($, on) => {
+  const workbench = world(on)
+  on('command.register', ($, e) => ({ value: { command: e.name } }))
+  on('tool.register', ($, e) => ({ value: { tool: `mcp__smartworkbench__${e.name}` } }))
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
+  const run = async (args: string, how: typeof COMPOSER | typeof SDK | typeof PLUGIN_ORIGIN = COMPOSER) => $.command.run({ command: 'swb', args, ...how })
+  await run('goal G')
+  await run('lock')
+
+  const refused = (await run('unlock', PLUGIN_ORIGIN)).text
+  expect(refused).toContain('only when typed by you (origin: plugin)')
+  expect(workbench().task.locked).toBe(true)
+  expect((await run('guard low', PLUGIN_ORIGIN)).text).toContain('only when typed by you (origin: plugin)')
+  expect(workbench().execution.profile).toBe('balanced')
+  // Raising the level and locking only tighten.
+  expect((await run('guard high', PLUGIN_ORIGIN)).text).toContain('high')
+  expect(workbench().execution.profile).toBe('strict')
+  // The host that runs the session may do it (the nested claude -p of a tool call is what the guard blocks).
+  expect((await run('unlock', SDK)).text).toContain('unlocked')
+  expect(workbench().task.locked).toBe(false)
+})
+
+test('a duplicate done condition, a text over 500 characters and a long goal are told; a decision already made is told', async ($, on) => {
+  const seeded = model.addProposal(model.emptyWorkbench(), { id: 'pr-a', change: 'add_constraint', text: 'X', reason: 'r', at: 1, status: 'open' })
+  const workbench = world(on, { [`ws:${CWD}`]: JSON.parse(JSON.stringify(seeded)) })
+  on('command.register', ($, e) => ({ value: { command: e.name } }))
+  on('tool.register', ($, e) => ({ value: { tool: `mcp__smartworkbench__${e.name}` } }))
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: CWD, surface: 'terminal', isInteractive: false })
+  const run = async (args: string) => $.command.run({ command: 'swb', args, ...SDK })
+
+  expect((await run(`goal ${'g'.repeat(600)}`)).text).toMatch(/\(cut to 500 characters\)\.$/)
+  expect(workbench().task.goal.length).toBe(500)
+  expect((await run('done add Docs are updated')).text).toMatch(/added/)
+  expect((await run('done add  docs   ARE updated')).text).toBe('Not added: dc-1 already says that.')
+  expect((await run(`constraint add ${'c'.repeat(501)}`)).text).toBe('Not added: a constraint is at most 500 characters.')
+  expect((await run('constraint add line one\nline two')).text).toBe('Constraint 1 added (hard): "line one line two".')
+  expect((await run('reject 1')).text).toBe('Proposal pr-a rejected.')
+  expect((await run('reject pr-a')).text).toBe('No proposal "pr-a" (/swb proposals).')
 })
