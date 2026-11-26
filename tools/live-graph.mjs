@@ -8,19 +8,30 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 
+import { dirOf, normalize } from './graph-scan.mjs'
+import { LANG_MODULES } from './graph-langs.mjs'
+
 export const GRAPH_VERSION = 1
-export const LIMITS = { files: 5000, depth: 20, fileBytes: 256 * 1024, totalBytes: 32 * 1024 * 1024, edges: 20000, ms: 1500, tsconfigBytes: 64 * 1024 }
+// The cache a build leaves for the next one: 2 since an entry carries its language and more kinds of specifier.
+export const CACHE_VERSION = 2
+export const LIMITS = { files: 5000, depth: 20, fileBytes: 256 * 1024, totalBytes: 32 * 1024 * 1024, edges: 20000, ms: 1500, tsconfigBytes: 64 * 1024, specs: 2000, entries: 50000, configs: 50 }
 
 const CODE_EXT = /\.(?:[cm]?[jt]s|[jt]sx)$/
 const EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.d.cts', '.js', '.jsx', '.mjs', '.cjs']
 const JS_TO_TS = { '.js': ['.ts', '.tsx', '.d.ts'], '.jsx': ['.tsx'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'] }
-const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'out', 'coverage', '.next', 'target', 'vendor', '.claude'])
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'out', 'coverage', '.next', 'target', 'vendor', '.claude', '__pycache__', '.venv', 'venv', '.tox', '.nox', '.eggs', '.mypy_cache', '.pytest_cache', '.ruff_cache', 'site-packages', '.gradle', '.idea', '.mvn', '.dart_tool', '.pub-cache', 'Pods', 'DerivedData', '.vs', '.build'])
+// By pattern: CMake build folders and Python egg folders. `bin` and `obj` are skipped only beside a .NET project file (a Rust src/bin holds sources).
+const SKIP_DIR_PATTERN = /^(?:cmake-build-.*|.*\.egg-info)$/
+const DOTNET_PROJECT = /\.(?:cs|fs|vb)proj$/
+// Source files of languages the graph has no parser for are only counted, by extension, so the answer can say what was not read.
+const NO_PARSER = /\.(rb|php|scala|swift|mm?|lua|r|jl|exs?|hs|clj|fs|vb)$/i
+
 
 // The category rules of hooks/files.ts (a test keeps the two in step): a file is read only if it is none of secret and generated.
 export const SECRET = /(^|\/)(\.env(?:\.(?!(?:example|sample|template|dist)$)[^/]*)?|\.envrc|\.npmrc|\.netrc|\.pgpass|\.pypirc|\.git-credentials|credentials(\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|key|pfx|p12)|[^/]*\.tfstate(?:\.backup)?|\.kube\/config|\.ssh\/(?!known_hosts$|config$)[^/]+|\.config\/gh\/hosts\.yml|\.docker\/config\.json)$/i
 export const GENERATED = /(^|\/)(dist|build|out|coverage|node_modules|\.next|target|vendor)\/|(^|\/)(package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|Cargo\.lock|poetry\.lock|go\.sum)$|\.min\.(js|css)$|\.map$/
-const TEST = /(^|\/)(tests?|__tests__|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$/
-const CONFIG = /(^|\/)(package\.json|tsconfig[^/]*\.json)$|(^|\/)\.(github|claude|vscode|husky)\/|\.config\.[cm]?[jt]s$|(^|\/)\.[^/]*rc(\.json|\.js)?$/
+const TEST = /(^|\/)(tests?|__tests__|spec|e2e)\/|\.(test|spec)\.[cm]?[jt]sx?$|_test\.(go|py|dart)$|(^|\/)test_[^/]*\.(py|c|cc|cpp)$|Tests?\.(java|kt|cs)$|IT\.java$|_(unit)?test\.(c|cc|cpp)$|(^|\/)conftest\.py$/
+const CONFIG = /(^|\/)(package\.json|tsconfig[^/]*\.json|(setup|noxfile)\.py|build\.rs)$|(^|\/)\.(github|claude|vscode|husky)\/|\.config\.[cm]?[jt]s$|(^|\/)\.[^/]*rc(\.json|\.js)?$/
 export const kindOfPath = path => (SECRET.test(path) ? 'secret' : GENERATED.test(path) ? 'generated' : TEST.test(path) ? 'test' : CONFIG.test(path) ? 'config' : 'source')
 
 const NOT_A_VALUE = new Set(['return', 'typeof', 'case', 'in', 'of', 'delete', 'void', 'throw', 'new', 'else', 'do', 'yield', 'await'])
@@ -141,26 +152,6 @@ export function parseSpecs(text) {
   }
 
   return out
-}
-
-const dirOf = path => {
-  const at = path.lastIndexOf('/')
-
-  return at < 0 ? '' : path.slice(0, at)
-}
-
-// `a/b/../c` → `a/c`; null when it climbs out of the root.
-function normalize(path) {
-  const parts = []
-  for (const part of path.split('/')) {
-    if (part === '' || part === '.') continue
-    if (part === '..') {
-      if (parts.length === 0) return null
-      parts.pop()
-    } else parts.push(part)
-  }
-
-  return parts.join('/')
 }
 
 /** The scanned file a specifier names, or null. `files` is a Set of root-relative posix paths; `aliases` comes from the tsconfig. */
@@ -288,17 +279,122 @@ async function readSmall(path, seen) {
   }
 }
 
+// ---- the languages. A module (tools/graph-*.mjs, listed in graph-langs.mjs) is:
+//   { id, family, ext, label(path), configNames, test: { re, stem(path), dirKey?(path) },  approx?,
+//     parse(text, path) -> [spec, kind][],  context(root, configs, files) -> ctx,
+//     resolve(from, spec, kind, env) -> string[],  miss(spec, kind, env) -> 'ext' | 'unresolved' | 'wide' | 'ignore' }
+// kinds: i import, r re-export, d dynamic, m file structure (a Rust `mod x;`, a Dart `part`: drawn as an import); p the package or namespace the file
+// declares, n a top-level name it declares, u the capitalised names it uses (these three make no edge). env = { files, dirFiles, decl, uses, ctx }:
+// the paths of the language family, by folder, the declaration index and the context. An edge is only ever made inside one family.
+const jsStem = path => path.slice(path.lastIndexOf('/') + 1).replace(/\.(?:test|spec)\.[^.]+$|\.[^.]+$/, '')
+
+const JS_LANG = {
+  id: 'js',
+  family: 'js',
+  ext: CODE_EXT,
+  label: path => (/\.tsx$/.test(path) ? 'tsx' : /\.[cm]?ts$/.test(path) ? 'ts' : 'js'),
+  configNames: [],
+  test: { re: /\.(?:test|spec)\./, stem: jsStem },
+  parse: text => parseSpecs(text),
+  context: root => readAliases(root),
+  resolve(from, spec, _kind, env) {
+    const target = resolveSpec(from, spec, env.files, env.ctx)
+
+    return target ? [target] : []
+  },
+  miss(spec) {
+    if (!spec.startsWith('.')) return 'ext'
+    // A stylesheet, an image or data file is no source file: only a specifier that names code (or no extension) is a miss.
+    if (!/\.[A-Za-z0-9]+(?:\?.*)?$/.test(spec.slice(spec.lastIndexOf('/') + 1)) || CODE_EXT.test(spec.replace(/\?.*$/, ''))) return 'unresolved'
+
+    return 'ignore'
+  },
+}
+
+export const LANGS = [JS_LANG, ...LANG_MODULES]
+export const langOf = name => LANGS.find(one => one.ext.test(name))
+const LANG_BY_ID = new Map(LANGS.map(one => [one.id, one]))
+const SPEC_KINDS = /^[irdmpnu]$/
+
+// A cache from outside is checked entry by entry; anything that does not fit is dropped and that file is read again.
+export function cacheFromJson(text) {
+  const out = new Map()
+  let raw
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return out
+  }
+  if (!raw || raw.v !== CACHE_VERSION || !Array.isArray(raw.cache)) return out
+  for (const pair of raw.cache.slice(0, 20000)) {
+    if (!Array.isArray(pair) || typeof pair[0] !== 'string' || pair[0].length > 400) continue
+    const one = pair[1]
+    const lang = langOf(pair[0].slice(pair[0].lastIndexOf('/') + 1))
+    if (!lang || !one || typeof one !== 'object' || one.lang !== lang.id) continue
+    if (!Number.isFinite(one.size) || !Number.isFinite(one.mtimeMs) || !Array.isArray(one.specs) || one.specs.length > LIMITS.specs) continue
+    if (!one.specs.every(spec => Array.isArray(spec) && typeof spec[0] === 'string' && spec[0].length <= (spec[1] === 'u' ? 4000 : 400) && SPEC_KINDS.test(String(spec[1])))) continue
+    out.set(pair[0], { size: one.size, mtimeMs: one.mtimeMs, ctimeMs: Number.isFinite(one.ctimeMs) ? one.ctimeMs : undefined, ino: Number.isFinite(one.ino) ? one.ino : undefined, lang: lang.id, specs: one.specs.map(spec => [spec[0], spec[1]]), big: one.big === true, stale: one.stale === true })
+  }
+
+  return out
+}
+
+// How many files each language may read when the candidates are more than the limit: the small ones get all they have, and what is left is
+// shared evenly by the big ones. A folder that sorts first can no longer use up the whole limit.
+export function quotas(counts, total) {
+  const order = [...counts].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1))
+  const out = new Map()
+  let left = total
+  order.forEach(([id, count], at) => {
+    const take = Math.min(count, Math.floor(left / (order.length - at)))
+    out.set(id, take)
+    left -= take
+  })
+
+  return out
+}
+
+// One folder's config files of the languages (go.mod, Cargo.toml, pubspec.yaml ...): a real file inside the project under real folders, small, read once.
+async function readConfigFiles(root, paths) {
+  const out = new Map()
+  for (const rel of paths) {
+    try {
+      const folders = dirOf(rel).split('/').filter(Boolean)
+      let ok = true
+      for (let i = 1; i <= folders.length && ok; i++) ok = (await lstat(join(root, ...folders.slice(0, i)))).isDirectory()
+      if (!ok) continue
+      const full = join(root, rel)
+      const info = await lstat(full)
+      if (!info.isFile() || info.size > LIMITS.tsconfigBytes) continue
+      const text = await readSmall(full, info)
+      if (text === null) continue
+      const name = rel.slice(rel.lastIndexOf('/') + 1)
+      if (!out.has(name)) out.set(name, [])
+      out.get(name).push({ path: rel, text })
+    } catch {
+      // unreadable: the language works without it
+    }
+  }
+
+  return out
+}
+
 /**
  * Walks `root` and returns { graph, cache }. `prev` is the cache of the last build: a file whose size and mtime are the same is not read again.
  * The graph is { v, builtAt, ms, truncated, skipped, unresolved, nodes: [{ p, c, l, s, big?, ext }], edges: [[from, to, kind]] } with kind i | r | d | t.
  */
-export async function buildGraph(root, prev = new Map(), now = Date.now) {
+export async function buildGraph(root, prev = new Map(), now = Date.now, limits = LIMITS) {
   const started = now()
   const truncated = {}
   const skipped = { secret: 0, generated: 0, big: 0, link: 0 }
-  const found = [] // { p, c, size, mtimeMs, ino }
+  const noParser = {}
+  const candidates = [] // { p, c, name, lang }
+  const configWanted = new Set(LANGS.flatMap(one => one.configNames ?? []))
+  const configFound = []
+  const configCount = new Map()
+  let entriesSeen = 0
   const walk = async (dir, rel, depth) => {
-    if (depth > LIMITS.depth) return void (truncated.depth = true)
+    if (depth > limits.depth) return void (truncated.depth = true)
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
@@ -306,15 +402,17 @@ export async function buildGraph(root, prev = new Map(), now = Date.now) {
       return
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    const isDotnet = entries.some(one => DOTNET_PROJECT.test(one.name))
     for (const entry of entries) {
-      if (now() - started > LIMITS.ms) return void (truncated.time = true)
+      if (now() - started > limits.ms) return void (truncated.time = true)
+      if (++entriesSeen > limits.entries) return void (truncated.files = true)
       const path = rel === '' ? entry.name : `${rel}/${entry.name}`
       if (entry.isSymbolicLink()) {
         skipped.link++
         continue
       }
       if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(entry.name)) await walk(join(dir, entry.name), path, depth + 1)
+        if (!SKIP_DIRS.has(entry.name) && !SKIP_DIR_PATTERN.test(entry.name) && !(isDotnet && (entry.name === 'bin' || entry.name === 'obj'))) await walk(join(dir, entry.name), path, depth + 1)
         else if (entry.name !== '.git' && entry.name !== '.claude') skipped.generated++
         continue
       }
@@ -324,43 +422,93 @@ export async function buildGraph(root, prev = new Map(), now = Date.now) {
         skipped.secret++
         continue
       }
-      if (kind === 'generated' || !CODE_EXT.test(entry.name)) continue
-      if (found.length >= LIMITS.files) return void (truncated.files = true)
-      try {
-        const info = await lstat(join(dir, entry.name))
-        if (info.isFile()) found.push({ p: path, c: kind, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino })
-      } catch {
-        // gone while walking
+      if (configWanted.has(entry.name) && kind !== 'generated') {
+        const n = configCount.get(entry.name) ?? 0
+        if (n < limits.configs) {
+          configCount.set(entry.name, n + 1)
+          configFound.push(path)
+        }
       }
+      const lang = langOf(entry.name)
+      if (kind === 'generated') continue
+      if (!lang) {
+        const ext = NO_PARSER.exec(entry.name)?.[0]?.toLowerCase()
+        if (ext) noParser[ext] = (noParser[ext] ?? 0) + 1
+        continue
+      }
+      candidates.push({ p: path, c: kind, name: entry.name, lang })
     }
   }
   await walk(root, '', 0)
 
-  const aliases = await readAliases(root)
+  // The files to read: all of them, or the languages' shares of the limit.
+  const counts = new Map()
+  for (const one of candidates) counts.set(one.lang.id, (counts.get(one.lang.id) ?? 0) + 1)
+  const share = candidates.length > limits.files ? quotas(counts, limits.files) : null
+  const langs = {}
+  const taken = new Map()
+  const found = [] // { p, c, size, mtimeMs, ino, lang }
+  for (const one of candidates) {
+    const id = one.lang.id
+    const stat = (langs[id] ??= { files: 0, read: 0, big: 0, cut: 0 })
+    if (share && (taken.get(id) ?? 0) >= (share.get(id) ?? 0)) {
+      stat.cut++
+      truncated.files = true
+      continue
+    }
+    try {
+      const info = await lstat(join(root, ...one.p.split('/')))
+      if (info.isFile()) {
+        taken.set(id, (taken.get(id) ?? 0) + 1)
+        found.push({ p: one.p, c: one.c, lang: one.lang, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs, ino: info.ino })
+        stat.files++
+      }
+    } catch {
+      // gone while walking
+    }
+  }
+
+  // Read in turns, one file of each language, so the time and byte budgets are not used up by the first language.
+  const byLang = new Map()
+  for (const file of found) {
+    if (!byLang.has(file.lang.id)) byLang.set(file.lang.id, [])
+    byLang.get(file.lang.id).push(file)
+  }
+  const turns = []
+  for (let at = 0; turns.length < found.length; at++) for (const list of byLang.values()) if (at < list.length) turns.push(list[at])
+
   const cache = new Map()
   let bytes = 0
-  for (const file of found) {
+  for (const file of turns) {
     const old = prev.get(file.p)
-    if (old && !old.stale && old.size === file.size && old.mtimeMs === file.mtimeMs && old.ctimeMs === file.ctimeMs && old.ino === file.ino) {
+    if (old && !old.stale && old.lang === file.lang.id && old.size === file.size && old.mtimeMs === file.mtimeMs && old.ctimeMs === file.ctimeMs && old.ino === file.ino) {
       cache.set(file.p, old)
-      if (old.big) skipped.big++
+      if (old.big) {
+        skipped.big++
+        langs[file.lang.id].big++
+      } else langs[file.lang.id].read++
       continue
     }
     // `stale` marks a file that was not read this time (out of budget, unreadable): the next build tries it again.
     // ctime and inode too: a copy that keeps the size and the modification time (cp -p, rsync -t) still changes them.
-    const entry = { size: file.size, mtimeMs: file.mtimeMs, ctimeMs: file.ctimeMs, ino: file.ino, specs: [], big: false, stale: false }
-    if (file.size > LIMITS.fileBytes) {
+    const entry = { size: file.size, mtimeMs: file.mtimeMs, ctimeMs: file.ctimeMs, ino: file.ino, lang: file.lang.id, specs: [], big: false, stale: false }
+    if (file.size > limits.fileBytes) {
       entry.big = true
       skipped.big++
-    } else if (bytes + file.size > LIMITS.totalBytes || now() - started > LIMITS.ms) {
-      truncated[bytes + file.size > LIMITS.totalBytes ? 'bytes' : 'time'] = true
-      entry.specs = old?.specs ?? []
+      langs[file.lang.id].big++
+    } else if (bytes + file.size > limits.totalBytes || now() - started > limits.ms) {
+      truncated[bytes + file.size > limits.totalBytes ? 'bytes' : 'time'] = true
+      entry.specs = old?.lang === file.lang.id ? (old.specs ?? []) : []
       entry.stale = true
     } else {
       try {
         const text = await readSmall(join(root, ...file.p.split('/')), file)
-        if (text !== null) entry.specs = parseSpecs(text)
-        else entry.stale = true
+        if (text !== null) {
+          const all = file.lang.parse(text, file.p)
+          if (all.length > limits.specs) truncated.specs = true
+          entry.specs = all.slice(0, limits.specs)
+          langs[file.lang.id].read++
+        } else entry.stale = true
         bytes += file.size
       } catch {
         // unreadable: the node stays, with no edges, and the next build tries again
@@ -371,50 +519,107 @@ export async function buildGraph(root, prev = new Map(), now = Date.now) {
   }
 
   const paths = found.map(one => one.p)
-  const files = new Set(paths)
-  const nodes = found.map(one => ({ p: one.p, c: one.c, l: /\.tsx$/.test(one.p) ? 'tsx' : /\.[cm]?ts$/.test(one.p) ? 'ts' : 'js', s: one.size, ...(cache.get(one.p).big ? { big: 1 } : {}), ext: 0 }))
   const index = new Map(paths.map((p, at) => [p, at]))
+  const nodes = found.map(one => ({ p: one.p, c: one.c, l: one.lang.label(one.p), s: one.size, ...(cache.get(one.p).big ? { big: 1 } : {}), ext: 0 }))
+
+  // What each family of languages knows: its files, by folder, the package and namespace declarations, the names used, and each language's context.
+  const configs = await readConfigFiles(root, configFound)
+  const families = new Map()
+  for (const file of found) {
+    if (!families.has(file.lang.family)) families.set(file.lang.family, { files: new Set(), dirFiles: new Map(), decl: { pkg: new Map(), name: new Map() }, uses: new Map(), ctx: new Map() })
+    const family = families.get(file.lang.family)
+    family.files.add(file.p)
+    const dir = dirOf(file.p)
+    if (!family.dirFiles.has(dir)) family.dirFiles.set(dir, [])
+    family.dirFiles.get(dir).push(file.p)
+    const specs = cache.get(file.p).specs
+    const pkgs = specs.filter(one => one[1] === 'p').map(one => one[0])
+    for (const pkg of pkgs.length ? pkgs : ['']) {
+      if (pkgs.length === 0 && !specs.some(one => one[1] === 'n')) continue
+      if (!family.decl.pkg.has(pkg)) family.decl.pkg.set(pkg, [])
+      family.decl.pkg.get(pkg).push(file.p)
+      for (const [name, kind] of specs) {
+        if (kind !== 'n') continue
+        const key = `${pkg}\0${name}`
+        if (!family.decl.name.has(key)) family.decl.name.set(key, [])
+        family.decl.name.get(key).push(file.p)
+      }
+    }
+    const used = specs.filter(one => one[1] === 'u').flatMap(one => one[0].split(' ').filter(Boolean))
+    if (used.length) family.uses.set(file.p, new Set(used))
+  }
+  for (const lang of LANGS) {
+    const family = families.get(lang.family)
+    if (!family || !byLang.has(lang.id) || !lang.context) continue
+    try {
+      family.ctx.set(lang.id, await lang.context(root, configs, family.files))
+    } catch {
+      family.ctx.set(lang.id, undefined)
+    }
+  }
+
   const edges = []
   const seen = new Set()
   const add = (from, to, kind) => {
     const key = `${from}>${to}`
     if (from === to || seen.has(key)) return
-    if (edges.length >= LIMITS.edges) return void (truncated.edges = true)
+    if (edges.length >= limits.edges) return void (truncated.edges = true)
     seen.add(key)
     edges.push([from, to, kind])
   }
   let unresolved = 0
+  let wide = 0
   for (const file of found) {
     const from = index.get(file.p)
+    const family = families.get(file.lang.family)
+    const env = { files: family.files, dirFiles: family.dirFiles, decl: family.decl, uses: family.uses, ctx: family.ctx.get(file.lang.id) }
     for (const [spec, kind] of cache.get(file.p).specs) {
-      const target = resolveSpec(file.p, spec, files, aliases)
-      if (target) add(from, index.get(target), kind)
-      else if (spec.startsWith('.')) {
-        // A stylesheet, an image or data file is no source file: only a specifier that names code (or no extension) is a miss.
-        if (!/\.[A-Za-z0-9]+(?:\?.*)?$/.test(spec.slice(spec.lastIndexOf('/') + 1)) || CODE_EXT.test(spec.replace(/\?.*$/, ''))) unresolved++
-      }
-      else nodes[from].ext++
+      if (kind === 'p' || kind === 'n' || kind === 'u') continue
+      const targets = file.lang.resolve(file.p, spec, kind, env) ?? []
+      // Only a file of the same family can be a target; a module that names another is wrong, not followed.
+      const own = targets.filter(target => family.files.has(target))
+      for (const target of own) add(from, index.get(target), kind === 'm' ? 'i' : kind)
+      if (own.length > 0) continue
+      const miss = file.lang.miss(spec, kind, env)
+      if (miss === 'unresolved') unresolved++
+      else if (miss === 'wide') wide++
+      else if (miss === 'ext') nodes[from].ext++
     }
   }
 
   // A test belongs to the file it is named after, if it does not already import it.
-  const stemOf = path => path.slice(path.lastIndexOf('/') + 1).replace(/\.(?:test|spec)\.[^.]+$|\.[^.]+$/, '')
   const bySource = new Map()
   for (const file of found) {
-    if (file.c === 'test') continue
-    const stem = stemOf(file.p)
-    if (!bySource.has(stem)) bySource.set(stem, [])
-    bySource.get(stem).push(file.p)
+    if (file.c === 'test' || !file.lang.test) continue
+    const key = `${file.lang.family}\0${file.lang.test.stem(file.p)}`
+    if (!bySource.has(key)) bySource.set(key, [])
+    bySource.get(key).push(file.p)
   }
   for (const file of found) {
-    if (file.c !== 'test' || !/\.(?:test|spec)\./.test(file.p)) continue
-    const all = bySource.get(stemOf(file.p)) ?? []
-    const same = all.filter(one => dirOf(one) === dirOf(file.p))
+    const test = file.lang.test
+    if (file.c !== 'test' || !test || !test.re.test(file.p)) continue
+    const dirKey = test.dirKey ?? dirOf
+    const all = bySource.get(`${file.lang.family}\0${test.stem(file.p)}`) ?? []
+    const same = all.filter(one => dirKey(one) === dirKey(file.p))
     const target = same.length === 1 ? same[0] : same.length === 0 && all.length === 1 ? all[0] : null
     if (target) add(index.get(file.p), index.get(target), 't')
   }
 
-  const graph = { v: GRAPH_VERSION, builtAt: Date.now(), ms: now() - started, truncated: Object.keys(truncated).length ? truncated : false, skipped, unresolved, nodes, edges }
+  const approx = Object.fromEntries(LANGS.filter(one => one.approx && langs[one.id]?.files > 0).map(one => [one.id, one.approx]))
+  const graph = {
+    v: GRAPH_VERSION,
+    builtAt: Date.now(),
+    ms: now() - started,
+    truncated: Object.keys(truncated).length ? truncated : false,
+    skipped,
+    unresolved,
+    ...(wide > 0 ? { wide } : {}),
+    langs,
+    ...(Object.keys(noParser).length ? { noParser } : {}),
+    ...(Object.keys(approx).length ? { approx } : {}),
+    nodes,
+    edges,
+  }
 
   return { graph, cache }
 }
