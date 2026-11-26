@@ -333,7 +333,7 @@ export function cacheFromJson(text) {
     if (!lang || !one || typeof one !== 'object' || one.lang !== lang.id) continue
     if (!Number.isFinite(one.size) || !Number.isFinite(one.mtimeMs) || !Array.isArray(one.specs) || one.specs.length > LIMITS.specs) continue
     if (!one.specs.every(spec => Array.isArray(spec) && typeof spec[0] === 'string' && spec[0].length <= (spec[1] === 'u' ? 4000 : 400) && SPEC_KINDS.test(String(spec[1])))) continue
-    out.set(pair[0], { size: one.size, mtimeMs: one.mtimeMs, ctimeMs: Number.isFinite(one.ctimeMs) ? one.ctimeMs : undefined, ino: Number.isFinite(one.ino) ? one.ino : undefined, lang: lang.id, specs: one.specs.map(spec => [spec[0], spec[1]]), big: one.big === true, stale: one.stale === true })
+    out.set(pair[0], { size: one.size, mtimeMs: one.mtimeMs, ctimeMs: Number.isFinite(one.ctimeMs) ? one.ctimeMs : undefined, ino: Number.isFinite(one.ino) ? one.ino : undefined, lang: lang.id, specs: one.specs.map(spec => [spec[0], spec[1]]), big: one.big === true, stale: one.stale === true, ...(one.cut === true ? { cut: true } : {}) })
   }
 
   return out
@@ -456,6 +456,12 @@ export async function buildGraph(root, prev = new Map(), now = Date.now, limits 
       truncated.files = true
       continue
     }
+    // Looking at each candidate is a system call: the time budget holds here too, and what is not reached is counted as cut.
+    if (now() - started > limits.ms) {
+      truncated.time = true
+      stat.cut++
+      continue
+    }
     try {
       const info = await lstat(join(root, ...one.p.split('/')))
       if (info.isFile()) {
@@ -483,6 +489,7 @@ export async function buildGraph(root, prev = new Map(), now = Date.now, limits 
     const old = prev.get(file.p)
     if (old && !old.stale && old.lang === file.lang.id && old.size === file.size && old.mtimeMs === file.mtimeMs && old.ctimeMs === file.ctimeMs && old.ino === file.ino) {
       cache.set(file.p, old)
+      if (old.cut) truncated.specs = true
       if (old.big) {
         skipped.big++
         langs[file.lang.id].big++
@@ -499,13 +506,20 @@ export async function buildGraph(root, prev = new Map(), now = Date.now, limits 
     } else if (bytes + file.size > limits.totalBytes || now() - started > limits.ms) {
       truncated[bytes + file.size > limits.totalBytes ? 'bytes' : 'time'] = true
       entry.specs = old?.lang === file.lang.id ? (old.specs ?? []) : []
+      if (old?.cut) {
+        entry.cut = true
+        truncated.specs = true
+      }
       entry.stale = true
     } else {
       try {
         const text = await readSmall(join(root, ...file.p.split('/')), file)
         if (text !== null) {
           const all = file.lang.parse(text, file.p)
-          if (all.length > limits.specs) truncated.specs = true
+          if (all.length > limits.specs) {
+            truncated.specs = true
+            entry.cut = true
+          }
           entry.specs = all.slice(0, limits.specs)
           langs[file.lang.id].read++
         } else entry.stale = true

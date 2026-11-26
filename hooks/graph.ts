@@ -44,7 +44,7 @@ export function graphDataOf(raw: unknown): GraphData | null {
   for (const e of g.edges.slice(0, 20000)) {
     if (Array.isArray(e) && Number.isInteger(e[0]) && Number.isInteger(e[1]) && e[0] >= 0 && e[1] >= 0 && e[0] < nodes.length && e[1] < nodes.length && /^[irdt]$/.test(String(e[2]))) edges.push([e[0], e[1], e[2] as Kind])
   }
-  const cut = g.truncated && typeof g.truncated === 'object' ? Object.keys(g.truncated).filter(key => /^(files|depth|bytes|time|edges)$/.test(key)) : []
+  const cut = g.truncated && typeof g.truncated === 'object' ? Object.keys(g.truncated).filter(key => /^(files|depth|bytes|time|edges|specs)$/.test(key)) : []
   const sk = (g.skipped && typeof g.skipped === 'object' ? g.skipped : {}) as Record<string, unknown>
 
   return { nodes, edges, truncated: cut, skipped: { secret: num(sk.secret), generated: num(sk.generated), big: num(sk.big), link: num(sk.link) }, unresolved: num(g.unresolved) }
