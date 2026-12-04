@@ -77,6 +77,10 @@ With the Codex plugin installed and `/swb team codex on` consented to, SmartWork
 
 No extra model calls of its own. Explain, Retry, Fix failures and Ask Claude to finish send a normal prompt in your session, only when you press them. In team mode Claude runs the Haiku explorer and the Opus advisor as subagents; the mod only asks it to.
 
+### Code Mode (not verified)
+
+Claude Code 2.1.323 and later has an experimental, opt-in Code Mode in which the model writes JavaScript that calls tools. Whether the guard's `tool.call` hook sees every tool call made that way has not been measured here; until it is, do not rely on the guard inside a Code Mode session.
+
 ## 한국어
 
 Mod는 사용자 권한 그대로 실행되며 샌드박스가 없습니다. 설치 전에 검토할 수 있도록 SmartWorkbench가 가로채는 것, 호출하는 것, 읽고 쓰는 파일, 실행하는 명령을 모두 적었습니다. `claude plugin validate .`도 소스에서 같은 hook·호출 목록을 출력합니다.
@@ -151,3 +155,7 @@ Codex 플러그인이 설치되어 있고 `/swb team codex on`에 동의하면, 
 ### 모델
 
 자체 모델 호출은 없습니다. Explain, Retry, Fix failures, Ask Claude to finish는 누를 때만 현재 세션에 일반 프롬프트를 보냅니다. 팀 모드에서는 Claude가 Haiku 탐색 에이전트와 Opus 조언자를 서브에이전트로 실행하고, Mod는 그렇게 하도록 요청만 합니다.
+
+### Code Mode (미검증)
+
+Claude Code 2.1.323 이상에는 모델이 도구를 호출하는 JavaScript를 쓰는 실험적 옵트인 Code Mode가 있습니다. 이 방식의 도구 호출이 모두 가드의 `tool.call` 훅을 거치는지는 아직 측정하지 못했습니다. 확인되기 전에는 Code Mode 세션에서 가드에 의존하지 마세요.
