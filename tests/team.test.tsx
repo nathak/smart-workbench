@@ -90,7 +90,9 @@ function world(on: On, options: WorldOptions = {}) {
   // A shell cd moves the session's directory, not its project root: nothing the mod keeps may follow it.
   on('session.cwd', () => ({ value: `${CWD}/sub` }))
   on('session.root', () => ({ value: CWD }))
-  on('session.id', () => ({ value: 'session-a' }))
+  // A test that restarts the session as /clear does gives it a new id here.
+  const current = { sessionId: 'session-a' }
+  on('session.id', () => ({ value: current.sessionId }))
   on('session.usage', () => ({ value: { startedAt: 0, context: options.context ?? { window: 200000 }, rateLimits: options.rateLimits ?? [] } }))
   on('fs.read', ($, e) => {
     const name = fileAt(e.path)
@@ -170,7 +172,7 @@ function world(on: On, options: WorldOptions = {}) {
   // The engine hands fs hooks absolute paths; read back by project-relative name.
   const file = (name: string) => Object.entries(files).find(([key]) => key === name || key.endsWith(`/${name}`))?.[1]
 
-  return { clock, file, store, workbench: () => store[`ws:${CWD}`] as Workbench }
+  return { clock, file, store, current, workbench: () => store[`ws:${CWD}`] as Workbench }
 }
 
 const start = { cwd: CWD, surface: 'terminal', isInteractive: true } as const
@@ -2440,12 +2442,13 @@ test('scope session: /swb live starts a per-session view', async ($, on) => {
 })
 
 test('scope session is allowed while another session\'s shared view runs; a scope switched off elsewhere does not stay on after a new session id', async ($, on) => {
-  const { store } = world(on, { files: { '.claude/smartworkbench-live.jsonl': '', '.claude/smartworkbench-live.pid': 'h 1' }, store: { [`wsscope:${CWD}`]: 'project', [`ws:${CWD}`]: lockedWb('Project goal') } })
+  const { store, current } = world(on, { files: { '.claude/smartworkbench-live.jsonl': '', '.claude/smartworkbench-live.pid': 'h 1' }, store: { [`wsscope:${CWD}`]: 'project', [`ws:${CWD}`]: lockedWb('Project goal') } })
   await $.session.start(start)
   expect((await $.command.run({ command: 'swb', args: 'scope session', ...COMMAND })).text).toContain('Scope: session')
 
-  // Another session returns the project to shared; a restart (as after /clear) of this one follows it.
+  // Another session returns the project to shared; a restart (as after /clear, which gives the session a new id) of this one follows it.
   store[`wsscope:${CWD}`] = 'project'
+  current.sessionId = 'session-b'
   await $.session.start(start)
   expect((await $.command.run({ command: 'swb', args: 'scope status', ...COMMAND })).text).toContain('Scope: project')
   await $.command.run({ command: 'swb', args: 'guard low', ...COMMAND })

@@ -17,6 +17,7 @@ import { checkOutcome, completionOf, evidenceKindsOf, expectText, isStale, judge
 import { canSet, checkExpectInput, EXPECT_DESCRIPTION, EXPECT_TOOL, expectOf, ranNoTests, readTestRun } from './expect'
 import { affectsChecks, categoryOf, suggestionsOf } from './files'
 import * as commands from './commands'
+import { statVersion, writeOutcome } from './compat'
 import * as model from './model'
 import * as suggest from './suggest'
 import * as vhdb from './vhdb'
@@ -271,6 +272,9 @@ let feedMissed = 0
 let isFeedNoted = false
 // Whether anyone can answer a question in this session (false for `claude -p` and the SDK), and when the last notification went out.
 let isAskable = true
+// The session whose start ran (or is running): a second session.start for the same one only refreshes (see the handler).
+let startedFor: string | undefined
+let startRun: Promise<void> | undefined
 let lastAskNotice = 0
 const ASK_NOTICE_GAP_MS = 5000
 
@@ -455,6 +459,17 @@ async function emit($: $, kind: string, detail: Record<string, unknown> = {}): P
 
 // Appends to the audit log when the project guard file turns it on; never throws, so a
 // failed write can never let a guarded call through.
+// A write that holds only while the file still stands at `version` (an option of Claude Code 2.1.333 and later): ok, missed (someone wrote first), or refused (the engine does not take the option).
+async function writeIfUnchanged($: $, path: string, text: string, version: number): Promise<'ok' | 'missed' | 'refused'> {
+  try {
+    // The engine wants `$.fs.write(...)` spelled out at the call; an older type takes two arguments, so the type check is told to let the third pass.
+    // @ts-ignore
+    return writeOutcome(await $.fs.write(path, text, { ifVersion: version }))
+  } catch {
+    return 'refused'
+  }
+}
+
 async function audit($: $, event: string, detail: Record<string, unknown> = {}): Promise<void> {
   await emit($, event, detail)
   if (/^(task|contract|condition|guard\.(profile|pause|session)|team\.(on|off))/.test(event)) await emitState($)
@@ -466,11 +481,31 @@ async function audit($: $, event: string, detail: Record<string, unknown> = {}):
     // The log is committed by some teams: a command with a token in it must not reach it as typed.
     const masked = Object.fromEntries(Object.entries(detail).map(([key, value]) => [key, typeof value === 'string' ? redact(value) : value]))
     const line = auditLine({ at, event, ...(live.user ? { user: live.user } : {}), ...(live.sessionId ? { session: live.sessionId } : {}), ...masked })
-    const { text, rotated } = appendAudit(await $.fs.read(await rooted($, config.path)).catch(() => undefined), line)
+    const target = await rooted($, config.path)
+    // Where the engine says which version a file stands at (Claude Code 2.1.333 and later), the log is written only while nobody else has written it
+    // since it was read (two sessions of a project append to one file): on a miss it is read and appended to again, up to three times, then written as before.
+    // Where it does not, or where the option is refused, the write is the plain one it always was.
+    let tried = false
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const version = statVersion(await $.fs.stat(target).catch(() => undefined))
+      if (version === undefined) break
+      const { text, rotated } = appendAudit(await $.fs.read(target).catch(() => undefined), line)
+      if (rotated !== undefined) {
+        await $.fs.write(await rooted($, `${config.path}.1`), rotated)
+      }
+      tried = true
+      const outcome = await writeIfUnchanged($, target, text, version)
+      if (outcome === 'ok') return
+      if (outcome === 'refused') break
+    }
+    const before = await $.fs.read(target).catch(() => undefined)
+    // A versioned write that was refused may still have landed: the line is not written a second time then.
+    if (tried && before !== undefined && before.trimEnd().endsWith(line.trimEnd())) return
+    const { text, rotated } = appendAudit(before, line)
     if (rotated !== undefined) {
       await $.fs.write(await rooted($, `${config.path}.1`), rotated)
     }
-    await $.fs.write(await rooted($, config.path), text)
+    await $.fs.write(target, text)
   } catch (error) {
     $.ui.log(`SmartWorkbench: audit write failed: ${error instanceof Error ? error.message : String(error)}`, { to: 'debug' })
   }
@@ -2716,6 +2751,106 @@ async function chooseGuard($: $, wanted: GuardProfile, from = ''): Promise<boole
   return true
 }
 
+// The commands and tools this plugin gives Claude Code. A name registered again replaces the one before, so this may run more than once in a session.
+async function registerSurface($: $): Promise<void> {
+  const argumentHint = '[new|goal|constraint|nongoal|done|pin|unpin|proposals|approve|reject|pause|resume|suggest|team|advise|loop|live|lock|unlock|intent|context|run|verify|status|preview|save|load|templates|export|guard|ledger|vhdb|scope|notify|why|policy|ci|issue|share|pickup|audit|clear]'
+  const description = 'SmartWorkbench: task contract, context pins, guard and evidence'
+  await $.command.register({ name: 'smartworkbench', description, argumentHint })
+  await $.command.register({ name: 'swb', description, argumentHint })
+  await $.command.register({ name: 'workbench', description: 'Deprecated alias of /smartworkbench', argumentHint })
+  // Without the tool the rest still works; Claude then has no way to propose changes.
+  await registerTool($, {
+    name: 'propose_contract_change',
+    description:
+      "Propose a change to the user's SmartWorkbench task contract (goal, constraints, done conditions, non-goals) when the work shows it should change. You cannot change the contract yourself; the user approves or rejects the proposal in the SmartWorkbench panel. Keep working within the current contract meanwhile.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        change: { type: 'string', enum: [...CHANGES] },
+        text: { type: 'string', description: 'The new goal, constraint, done condition or non-goal (prefix a constraint with "s:" for a soft one)' },
+        target_id: { type: 'string', description: 'For a removal: the id of the constraint or done condition (e.g. dc-2)' },
+        reason: { type: 'string', description: 'Why the contract should change, in one or two sentences' },
+      },
+      required: ['change', 'reason'],
+    },
+  }).catch(error => $.ui.log(`SmartWorkbench: could not register propose_contract_change: ${String(error)}`, { to: 'debug' }))
+  await registerTool($, {
+    name: 'import_graph',
+    description: GRAPH_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', description: 'Project-relative path of a JS/TS file (an absolute path inside the project also works)' },
+        depth: { type: 'integer', enum: [1, 2], description: '1 = direct neighbours (default); 2 = also what those lean on or are leaned on by' },
+        direction: { type: 'string', enum: ['both', 'imports', 'importers'] },
+      },
+      required: ['file'],
+    },
+  }).catch(error => $.ui.log(`SmartWorkbench: could not register import_graph: ${String(error)}`, { to: 'debug' }))
+  await registerTool($, {
+    name: 'set_condition_expectation',
+    description: EXPECT_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'The done condition id, e.g. dc-2' },
+        min: { type: 'integer', description: 'At least this many tests must pass (for a condition linked to a test run)' },
+        failed_max: { type: 'integer', description: 'At most this many tests may fail, usually 0' },
+        cmd: { type: 'string', description: 'Plain text the check command must contain, e.g. a package or filter (no pattern)' },
+        reason: { type: 'string', description: 'Why, in one sentence' },
+      },
+      required: ['id', 'reason'],
+    },
+  }).catch(error => $.ui.log(`SmartWorkbench: could not register set_condition_expectation: ${String(error)}`, { to: 'debug' }))
+  await registerTool($, {
+    name: 'set_done_conditions',
+    description: suggest.AUTO_DESCRIPTION,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: 'The task in one line; used only when the contract has no goal' },
+        conditions: {
+          type: 'array',
+          minItems: 1,
+          maxItems: suggest.MAX_AUTO,
+          items: {
+            type: 'object',
+            properties: {
+              text: { type: 'string', description: 'One verifiable outcome of this task, under 160 characters' },
+              link: { type: 'string', enum: [...suggest.CHECK_KINDS], description: 'Only a check kind this project has; omit when no command proves it' },
+            },
+            required: ['text'],
+          },
+        },
+      },
+      required: ['goal', 'conditions'],
+    },
+  }).catch(error => $.ui.log(`SmartWorkbench: could not register set_done_conditions: ${String(error)}`, { to: 'debug' }))
+}
+
+// What Claude Code may know about a tool this plugin registers (2.1.333 and later): whether it only reads, can run beside other tools, deletes or overwrites,
+// runs code, a phrase to find it by, when to use it and a title. They are top-level fields of the tool's spec. A flag is given only when it is true (the engine
+// takes `true` or no field, and drops a `false` with a notice). An older engine checks only name,
+// description, inputSchema and isDeferred and ignores the rest, and the spec is passed without the engine's type (an older type has no such field), so
+// the same file works on every version; an engine that does refuse the extra fields gets the tool without them, so the tool is never lost.
+type ToolTraits = { isReadOnly?: boolean; isConcurrencySafe?: boolean; isDestructive?: boolean; runsCode?: boolean; searchHint?: string; whenToUse?: string; title?: string }
+const TOOL_TRAITS: Record<string, ToolTraits> = {
+  propose_contract_change: { searchHint: 'propose a change to the task contract', whenToUse: 'The work shows the locked contract (goal, constraint, done condition, non-goal) should change: propose it for the person to approve.', title: 'Propose contract change' },
+  import_graph: { isReadOnly: true, isConcurrencySafe: true, searchHint: 'what imports a file, what a file imports, its tests', whenToUse: 'Before editing a source file or changing an export, and when asked what uses or depends on a file.', title: 'Import graph' },
+  set_condition_expectation: { searchHint: 'set what a done condition expects of its check', whenToUse: 'A done condition is linked to a check and you can say how many tests must pass or what the command must contain.', title: 'Set condition expectation' },
+  set_done_conditions: { searchHint: 'set the done conditions of the task', whenToUse: 'The contract has no done condition yet and the request changes files: give 1 to 4 outcomes that would prove it done.', title: 'Set done conditions' },
+}
+
+async function registerTool($: $, spec: { name: string } & Record<string, unknown>): Promise<void> {
+  const traits = TOOL_TRAITS[spec.name]
+  if (!traits) return void (await $.tool.register(spec as never))
+  try {
+    await $.tool.register({ ...spec, ...traits } as never)
+  } catch {
+    await $.tool.register(spec as never)
+  }
+}
+
 // The contract words of /swb that need no panel and no question (hooks/commands.ts): what each prints is one line, or a list. A command that
 // only reads works from any origin; one that changes the contract, pauses the guard or rejects a proposal runs only for the person (or their
 // host, or their Remote Control client); approving a change and resuming the guard, which make the guard watch less or change what was
@@ -4009,135 +4144,100 @@ async function pane($: $, els: Els, width: number, rows: number): Promise<Render
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    agentAnswers.clear()
-    snapshotGen++
-    snapshotPending = false
-    snapshotDirty = false
-    snapshotLast = ''
-    deskCache = undefined
-    appender = 'tee'
-    feedMissed = 0
-    isFeedNoted = false
-    treeRoot = undefined
-    treeBase = undefined
-    treeOff = false
-    treePrefix = undefined
-    treeSlow = 0
-    treeFailed = 0
-    treeChain = Promise.resolve()
-    graphMemo = undefined
-    graphRunning = undefined
-    bgAgents.clear()
-    ledger = undefined
-    await setLive($, current => ({ ...current, loop: undefined })).catch(() => undefined)
-    const argumentHint = '[new|goal|constraint|nongoal|done|pin|unpin|proposals|approve|reject|pause|resume|suggest|team|advise|loop|live|lock|unlock|intent|context|run|verify|status|preview|save|load|templates|export|guard|ledger|vhdb|scope|notify|why|policy|ci|issue|share|pickup|audit|clear]'
-    const description = 'SmartWorkbench: task contract, context pins, guard and evidence'
-    await $.command.register({ name: 'smartworkbench', description, argumentHint })
-    await $.command.register({ name: 'swb', description, argumentHint })
-    await $.command.register({ name: 'workbench', description: 'Deprecated alias of /smartworkbench', argumentHint })
-    // Without the tool the rest still works; Claude then has no way to propose changes.
-    await $.tool.register({
-      name: 'propose_contract_change',
-      description:
-        "Propose a change to the user's SmartWorkbench task contract (goal, constraints, done conditions, non-goals) when the work shows it should change. You cannot change the contract yourself; the user approves or rejects the proposal in the SmartWorkbench panel. Keep working within the current contract meanwhile.",
-      inputSchema: {
-        type: 'object',
-        properties: {
-          change: { type: 'string', enum: [...CHANGES] },
-          text: { type: 'string', description: 'The new goal, constraint, done condition or non-goal (prefix a constraint with "s:" for a soft one)' },
-          target_id: { type: 'string', description: 'For a removal: the id of the constraint or done condition (e.g. dc-2)' },
-          reason: { type: 'string', description: 'Why the contract should change, in one or two sentences' },
-        },
-        required: ['change', 'reason'],
-      },
-    }).catch(error => $.ui.log(`SmartWorkbench: could not register propose_contract_change: ${String(error)}`, { to: 'debug' }))
-    await $.tool.register({
-      name: 'import_graph',
-      description: GRAPH_DESCRIPTION,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          file: { type: 'string', description: 'Project-relative path of a JS/TS file (an absolute path inside the project also works)' },
-          depth: { type: 'integer', enum: [1, 2], description: '1 = direct neighbours (default); 2 = also what those lean on or are leaned on by' },
-          direction: { type: 'string', enum: ['both', 'imports', 'importers'] },
-        },
-        required: ['file'],
-      },
-    }).catch(error => $.ui.log(`SmartWorkbench: could not register import_graph: ${String(error)}`, { to: 'debug' }))
-    await $.tool.register({
-      name: 'set_condition_expectation',
-      description: EXPECT_DESCRIPTION,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', description: 'The done condition id, e.g. dc-2' },
-          min: { type: 'integer', description: 'At least this many tests must pass (for a condition linked to a test run)' },
-          failed_max: { type: 'integer', description: 'At most this many tests may fail, usually 0' },
-          cmd: { type: 'string', description: 'Plain text the check command must contain, e.g. a package or filter (no pattern)' },
-          reason: { type: 'string', description: 'Why, in one sentence' },
-        },
-        required: ['id', 'reason'],
-      },
-    }).catch(error => $.ui.log(`SmartWorkbench: could not register set_condition_expectation: ${String(error)}`, { to: 'debug' }))
-    await $.tool.register({
-      name: 'set_done_conditions',
-      description: suggest.AUTO_DESCRIPTION,
-      inputSchema: {
-        type: 'object',
-        properties: {
-          goal: { type: 'string', description: 'The task in one line; used only when the contract has no goal' },
-          conditions: {
-            type: 'array',
-            minItems: 1,
-            maxItems: suggest.MAX_AUTO,
-            items: {
-              type: 'object',
-              properties: {
-                text: { type: 'string', description: 'One verifiable outcome of this task, under 160 characters' },
-                link: { type: 'string', enum: [...suggest.CHECK_KINDS], description: 'Only a check kind this project has; omit when no command proves it' },
-              },
-              required: ['text'],
-            },
-          },
-        },
-        required: ['goal', 'conditions'],
-      },
-    }).catch(error => $.ui.log(`SmartWorkbench: could not register set_done_conditions: ${String(error)}`, { to: 'debug' }))
     const sessionId = await $.session.id().catch(() => undefined)
-    if (sessionId) await setLive($, live => ({ ...live, sessionId }))
-    isAskable = e.isInteractive !== false
-    await startScope($, sessionId)
-    await load($)
-    await loadPolicy($)
-    await refreshChecks($)
-    // Team mode's agents, with this project's chosen models: available to Claude at all times,
-    // the automatic reviews only while team mode is on.
-    await registerRole($, 'explorer')
-    await registerRole($, 'advisor')
-    const codexPath = await detectCodex($)
-    await setLive($, live => ({ ...live, codexPath }))
-    await ledgerStart($).catch(() => undefined)
-    // With the desktop app running and asked to, this session joins its always-on hub (the same join /swb live makes).
-    startInbox($)
-    if (isAskable) {
-      const desk = await desktopState($)
-      if (desk?.autoJoin && !liveServer) {
-        // A slow or missing hub must not hold the session start for the whole join wait.
-        await Promise.race([liveCommand($, `${desk.port}${desk.livePrompts ? '' : ' --no-prompts'}`).catch(() => undefined), $.clock.sleep(4000).catch(() => undefined)])
-        scheduleSnapshot($)
-        if (liveServer) $.ui.log(`SmartWorkbench: joined the desktop app's live view at ${liveServer.url}${desk.livePrompts ? ' (full prompts are shown there; /swb live --no-prompts to shorten them)' : ''}.`)
+    const key = sessionId ?? ''
+    // Claude Code 2.1.334 may send session.start twice for one session (a plugin that finished loading after the session began hears it late), and older
+    // versions send it once. The second one for the same session only refreshes what is safe: the start itself resets state a running loop, an open question,
+    // a ledger session or a background agent depends on.
+    if (startedFor === key) {
+      await startRun?.catch(() => undefined)
+      isAskable = e.isInteractive !== false
+      await registerSurface($)
+
+      return next(e)
+    }
+    startedFor = key
+    const run = (async () => {
+      agentAnswers.clear()
+      snapshotGen++
+      snapshotPending = false
+      snapshotDirty = false
+      snapshotLast = ''
+      deskCache = undefined
+      appender = 'tee'
+      feedMissed = 0
+      isFeedNoted = false
+      treeRoot = undefined
+      treeBase = undefined
+      treeOff = false
+      treePrefix = undefined
+      treeSlow = 0
+      treeFailed = 0
+      treeChain = Promise.resolve()
+      graphMemo = undefined
+      graphRunning = undefined
+      bgAgents.clear()
+      ledger = undefined
+      await setLive($, current => ({ ...current, loop: undefined })).catch(() => undefined)
+      await registerSurface($)
+      if (sessionId) await setLive($, live => ({ ...live, sessionId }))
+      isAskable = e.isInteractive !== false
+      await startScope($, sessionId)
+      await load($)
+      await loadPolicy($)
+      await refreshChecks($)
+      // Team mode's agents, with this project's chosen models: available to Claude at all times,
+      // the automatic reviews only while team mode is on.
+      await registerRole($, 'explorer')
+      await registerRole($, 'advisor')
+      const codexPath = await detectCodex($)
+      await setLive($, live => ({ ...live, codexPath }))
+      await ledgerStart($).catch(() => undefined)
+      // With the desktop app running and asked to, this session joins its always-on hub (the same join /swb live makes).
+      startInbox($)
+      if (isAskable) {
+        const desk = await desktopState($)
+        if (desk?.autoJoin && !liveServer) {
+          // A slow or missing hub must not hold the session start for the whole join wait.
+          await Promise.race([liveCommand($, `${desk.port}${desk.livePrompts ? '' : ' --no-prompts'}`).catch(() => undefined), $.clock.sleep(4000).catch(() => undefined)])
+          scheduleSnapshot($)
+          if (liveServer) $.ui.log(`SmartWorkbench: joined the desktop app's live view at ${liveServer.url}${desk.livePrompts ? ' (full prompts are shown there; /swb live --no-prompts to shorten them)' : ''}.`)
+        }
       }
+
+      if ((await read($, liveAtom)).policy?.audit) {
+        const name = await $.process.run(['git', 'config', 'user.name'], { cwd: await $.session.root() }).catch(() => undefined)
+        const user = name?.exitCode === 0 ? name.stdout.trim() : ''
+        if (user) await setLive($, live => ({ ...live, user }))
+        await audit($, 'session.start')
+      }
+
+      if (e.surface === null || e.surface === 'vscode') {
+        $.ui.log('SmartWorkbench: no panel on this surface; the contract and guard still apply. Use /smartworkbench status.')
+      }
+
+    })()
+    startRun = run
+    try {
+      await run
+    } catch (error) {
+      // A start that failed is done again by the next one.
+      startedFor = undefined
+      throw error
     }
 
-    if ((await read($, liveAtom)).policy?.audit) {
-      const name = await $.process.run(['git', 'config', 'user.name'], { cwd: await $.session.root() }).catch(() => undefined)
-      const user = name?.exitCode === 0 ? name.stdout.trim() : ''
-      if (user) await setLive($, live => ({ ...live, user }))
-      await audit($, 'session.start')
-    }
+    return next(e)
+  })
 
-    if (e.surface === null || e.surface === 'vscode') {
-      $.ui.log('SmartWorkbench: no panel on this surface; the contract and guard still apply. Use /smartworkbench status.')
+  // 2.1.333 also sends session.end when Claude Code restarts itself, and with the reason `unload` when this plugin is turned off or uninstalled: the next
+  // start is a whole one, and an unloaded plugin stops what it started (the live view, the inbox poll, the snapshot timer).
+  on('session.end', async ($, e, next) => {
+    startedFor = undefined
+    startRun = undefined
+    if (String((e as { reason?: unknown }).reason) === 'unload') {
+      inboxGen++
+      snapshotGen++
+      await liveCommand($, 'stop').catch(() => undefined)
     }
 
     return next(e)
