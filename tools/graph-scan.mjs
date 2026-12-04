@@ -42,6 +42,7 @@ export function normalize(path) {
 const WORD = /[\p{L}\p{N}_$]/u
 const SPACE = new Set([' ', '\t', '\r', '\f', '\v', '﻿', ' '])
 const VALUE_CAP = 400
+const MAX_NEST = 24
 
 function stringSpecs(spec) {
   const list = spec.strings ?? []
@@ -50,7 +51,7 @@ function stringSpecs(spec) {
 }
 
 // A string that starts at `i`, or null: { value, end } with `end` the offset after it.
-function matchString(text, i, specs, all) {
+function matchString(text, i, specs, all, depth = 0) {
   for (const one of specs) {
     let opened
     let close
@@ -66,13 +67,13 @@ function matchString(text, i, specs, all) {
       close = typeof one.close === 'function' ? one.close([one.open]) : (one.close ?? one.open)
     }
 
-    return readBody(text, i + opened, one, close, all)
+    return readBody(text, i + opened, one, close, all, depth)
   }
 
   return null
 }
 
-function readBody(text, from, one, close, all) {
+function readBody(text, from, one, close, all, depth) {
   const n = text.length
   let value = ''
   let j = from
@@ -100,7 +101,7 @@ function readBody(text, from, one, close, all) {
         continue
       }
       if (text.startsWith(one.interp.open, j)) {
-        j = skipInterp(text, j + one.interp.open.length, one.interp, all)
+        j = skipInterp(text, j + one.interp.open.length, one.interp, all, depth + 1)
         continue
       }
     }
@@ -112,12 +113,14 @@ function readBody(text, from, one, close, all) {
 }
 
 // From just after an interpolation's opening to just after its closing, counting braces and skipping strings in it.
-function skipInterp(text, from, interp, all) {
+function skipInterp(text, from, interp, all, level) {
   const n = text.length
+  // Nesting this deep is not code: the rest of the text is left to the string (an input made to exhaust the stack ends here, quickly).
+  if (level > MAX_NEST) return n
   let depth = 1
   let j = from
   while (j < n && depth > 0) {
-    const nested = matchString(text, j, all, all)
+    const nested = matchString(text, j, all, all, level)
     if (nested) {
       j = nested.end
       continue

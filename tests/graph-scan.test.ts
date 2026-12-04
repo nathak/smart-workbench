@@ -90,3 +90,11 @@ test('offsets point at the start of each token', () => {
   const list = tokens('ab "c" d', JAVA)
   expect(list.map(one => one.at)).toEqual([0, 3, 7])
 })
+
+test('a string nested without end inside interpolations is cut at a depth, quickly, without a crash', () => {
+  const text = '"${'.repeat(20000) + 'import hidden'
+  const started = Date.now()
+  const list = [...lex(text, KOTLIN)]
+  expect(Date.now() - started).toBeLessThan(2000)
+  expect(list.some(one => one.t === 'w' && one.v === 'import')).toBe(false)
+})

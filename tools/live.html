@@ -3063,16 +3063,21 @@ function graphData(raw){
   if (!raw || typeof raw !== 'object' || raw.v !== 1 || !Array.isArray(raw.nodes) || !Array.isArray(raw.edges)) return null;
   var nodes = raw.nodes.slice(0, 5000).map(function(n){
     n = n && typeof n === 'object' ? n : {};
-    return { p: clean(n.p, 300), c: /^(source|test|config|docs)$/.test(String(n.c)) ? String(n.c) : 'source', l: /^(ts|tsx|js)$/.test(String(n.l)) ? String(n.l) : 'js', s: Number(n.s) || 0, big: n.big === 1, ext: Number(n.ext) || 0 };
+    return { p: clean(n.p, 300), c: /^(source|test|config|docs)$/.test(String(n.c)) ? String(n.c) : 'source', l: /^(ts|tsx|js|py|pyi|java|kt|go|rs|cs|dart|c|cpp|h)$/.test(String(n.l)) ? String(n.l) : 'js', s: Number(n.s) || 0, big: n.big === 1, ext: Number(n.ext) || 0 };
   });
   var edges = [];
   raw.edges.slice(0, 20000).forEach(function(e){
     if (Array.isArray(e) && Number.isInteger(e[0]) && Number.isInteger(e[1]) && e[0] >= 0 && e[1] >= 0 && e[0] < nodes.length && e[1] < nodes.length && /^[irdt]$/.test(String(e[2]))) edges.push([e[0], e[1], String(e[2])]);
   });
-  var tr = raw.truncated && typeof raw.truncated === 'object' ? Object.keys(raw.truncated).filter(function(k){ return /^(files|depth|bytes|time|edges)$/.test(k); }) : [];
+  var tr = raw.truncated && typeof raw.truncated === 'object' ? Object.keys(raw.truncated).filter(function(k){ return /^(files|depth|bytes|time|edges|specs)$/.test(k); }) : [];
+  // The language report: short names and numbers only.
+  var langs = {};
+  Object.keys(raw.langs && typeof raw.langs === 'object' ? raw.langs : {}).slice(0, 12).forEach(function(id){ var o = raw.langs[id]; if (/^[a-z]{1,8}$/.test(id) && o && typeof o === 'object') langs[id] = { files: Number(o.files) || 0, cut: Number(o.cut) || 0 }; });
+  var noParser = {};
+  Object.keys(raw.noParser && typeof raw.noParser === 'object' ? raw.noParser : {}).slice(0, 20).forEach(function(ext){ if (/^\.[a-z]{1,5}$/.test(ext)) noParser[ext] = Number(raw.noParser[ext]) || 0; });
   // The edge sum tells a file re-pointed at another one (same sizes, same counts) from an unchanged graph.
   var sig = nodes.length + '/' + edges.length + '/' + nodes.reduce(function(a, n){ return a + n.s; }, 0) + '/' + edges.reduce(function(a, e, i){ return (a + (e[0] * 7919 + e[1]) * (i % 97 + 1)) % 1000000007; }, 0);
-  return { nodes: nodes, edges: edges, sig: sig, builtAt: Number(raw.builtAt) || 0, truncated: tr, unresolved: Number(raw.unresolved) || 0 };
+  return { nodes: nodes, edges: edges, sig: sig, builtAt: Number(raw.builtAt) || 0, truncated: tr, unresolved: Number(raw.unresolved) || 0, langs: langs, noParser: noParser };
 }
 function graphIndex(d){
   var out = [], inn = [], byPath = Object.create(null);
@@ -3128,7 +3133,7 @@ var GR_OP = { Read: 'read', Edit: 'edit', Write: 'edit', MultiEdit: 'edit', Note
 var GR_HUB = 200;
 // A test runner started by name at the start of a command (after && || ; | or a wrapper such as env, timeout, npx). A whole-suite run names no file or folder after it
 // (flags, `.` and `./...` do not); a run that names one is a targeted run, and a word like `test` or a runner's name elsewhere (an echo, a commit message) is not a run.
-var GR_RUNNER = /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|(?:(?:npx|bunx)\s+(?:--no-install\s+)?)?(?:vitest|jest|mocha|pytest)|(?:python3?\s+-m\s+)pytest|playwright\s+test|node\s+--test|claude\s+plugin\s+test|cargo\s+test|go\s+test|node\s+\S*live-check\S*)(?=$|\s)/;
+var GR_RUNNER = /^(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|(?:(?:npx|bunx)\s+(?:--no-install\s+)?)?(?:vitest|jest|mocha|pytest)|(?:python3?\s+-m\s+)pytest|playwright\s+test|node\s+--test|claude\s+plugin\s+test|cargo\s+test|go\s+test|mvnw?\s+test|(?:\.\/)?gradlew?\s+test|dotnet\s+test|flutter\s+test|dart\s+test|ctest|node\s+\S*live-check\S*)(?=$|\s)/;
 function graphIsSuite(summary){
   return String(summary).split(/&&|\|\||[;|(]/).some(function(seg){
     var cmd = seg.trim().replace(/^(?:(?:env|time|sudo|nohup|exec)\s+|timeout\s+\S+\s+|\w+=\S*\s+)+/, '');
@@ -3458,10 +3463,10 @@ function graphRecentItem(i, f){
   b.onclick = function(){ graphGo(i, true); };
   return b;
 }
-// A path the session touched that is not a node of the graph (not JS/TS, deleted, or in another checkout): listed, not selectable.
+// A path the session touched that is not a node of the graph (not a source file it reads, deleted, or in another checkout): listed, not selectable.
 function graphOutsideItem(o){
   var b = el('div', 'gitem recent out');
-  b.title = o.path + ' — ' + L('not a file of this graph (not JS/TS, deleted, or in another place)', '이 그래프의 파일이 아닙니다(JS/TS가 아니거나, 삭제됐거나, 다른 위치)');
+  b.title = o.path + ' — ' + L('not a file of this graph (not a source file the graph reads, deleted, or in another place)', '이 그래프의 파일이 아닙니다(그래프가 읽는 소스 파일이 아니거나, 삭제됐거나, 다른 위치)');
   b.appendChild(el('span', 'gp', o.path));
   b.appendChild(el('span', 'gt', L('outside the graph', '그래프 밖')));
   b.appendChild(el('span', 'gs', graphCountText(o)));
@@ -3548,7 +3553,7 @@ function drawGraph(refocus){
   if (GR.auto && t.order.length && t.order[0] !== GR.center) { GR.center = t.order[0]; GR.centerPath = d.nodes[GR.center].p; }
   var cat = graphCat(t);
   var key = [d.sig, GR.center, GR.q, cat, GR.depth, GR.back.length, t.sig, GR.trailOpen ? 1 : 0, Math.floor(nowFor() / 60000), lang].join('|');
-  graphNote(d.nodes.length + L(' files · ', '개 파일 · ') + d.edges.length + L(' links', '개 연결') + (d.truncated.length ? ' · ' + L('cut short', '일부만') : ''));
+  graphNote(d.nodes.length + L(' files · ', '개 파일 · ') + d.edges.length + L(' links', '개 연결') + (d.truncated.length ? ' · ' + L('cut short', '일부만') : '') + (Object.keys(d.langs).length > 1 ? ' · ' + Object.keys(d.langs).sort(function(a, b){ return d.langs[b].files - d.langs[a].files; }).map(function(id){ return id + ' ' + d.langs[id].files; }).join(', ') : '') + (Object.keys(d.noParser).length ? ' · ' + L('not read: ', '읽지 않음: ') + Object.keys(d.noParser).map(function(ext){ return d.noParser[ext] + ' ' + ext; }).join(', ') : ''));
   box.hidden = !GR.err; if (GR.err) box.textContent = GR.err;
   $('gr-main').hidden = false; $('gr-side').hidden = false;
   if (key === GR.key) return;
@@ -3575,7 +3580,7 @@ function drawGraph(refocus){
   ['recent', '', 'source', 'test', 'config'].forEach(function(c){ $('gr-cat-' + (c || 'all')).setAttribute('aria-pressed', cat === c ? 'true' : 'false'); });
   // the centre
   var c = GR.center, main = $('gr-center'); main.textContent = '';
-  if (c < 0) { main.appendChild(el('p', 'muted', L('This project has no JS/TS files.', '이 프로젝트에는 JS/TS 파일이 없습니다.'))); return; }
+  if (c < 0) { main.appendChild(el('p', 'muted', L('This project has no source files the graph reads (JS/TS, Python, Java, Kotlin, Go, Rust, C#, Dart, C/C++).', '이 프로젝트에는 그래프가 읽는 소스 파일이 없습니다(JS/TS, Python, Java, Kotlin, Go, Rust, C#, Dart, C/C++).'))); return; }
   var nb = graphNeighbors(d, ix, c, GR.depth), n = d.nodes[c];
   var trail = graphTrailOf(), impact = graphImpact(d, ix, t, c);
   // What the drawing and the columns add to the touches: the neighbours an edit left unchecked, and the ones the session went to from this file or came from.

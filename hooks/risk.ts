@@ -108,7 +108,8 @@ const BASH_RULES: readonly Rule[] = [
     policy: 'block',
     raw: true,
     // claude and the command on one line, whatever precedes it (an assignment, a wrapper with options, a path); claude opening a here-document with the command after it; claude at a command position (or in a quoted bash -c) with the command anywhere after it; or the command piped into anything that runs claude (| xargs claude, | env X=1 claude).
-    pattern: /\bclaude(?:-code)?\b[^\n]*(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|[\"':]|$)|\bclaude(?:-code)?\b[^\n]*<<[\s\S]*?(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|[\"':]|$)|(?:(?:^|[;&|(`\n\"']|\$\()\s*(?:(?:sudo|exec|time|nohup|command|builtin|xargs|env(?:\s+\S+=\S+)*|\w+=\S*)\s+)*(?:\S*\/)?claude(?:-code)?\b|\bclaude-code\b)[\s\S]*?(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|[\"':]|$)|(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|[\"':]|$)[^\n]*\|[^\n]*\bclaude(?:-code)?\b/i,
+    // Checked first and once: with no /swb, /smartworkbench or /workbench command anywhere in the text nothing below is tried (it is quadratic in the number of `claude` words).
+    pattern: /^(?=[\s\S]*(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|[\"':]|$))[\s\S]*?(?:\bclaude(?:-code)?\b[^\n]*(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|[\"':]|$)|\bclaude(?:-code)?\b[^\n]*<<[\s\S]*?(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|[\"':]|$)|(?:(?:^|[;&|(`\n\"']|\$\()\s*(?:(?:sudo|exec|time|nohup|command|builtin|xargs|env(?:\s+\S+=\S+)*|\w+=\S*)\s+)*(?:\S*\/)?claude(?:-code)?\b|\bclaude-code\b)[\s\S]*?(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|[\"':]|$)|(?<![\w./-])\/(?:swb|smartworkbench|workbench)(?=\s|[\"':]|$)[^\n]*\|[^\n]*\bclaude(?:-code)?\b)/i,
     reason: 'runs a command of this plugin through another Claude session, which only the person may type',
   },
   {

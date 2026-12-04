@@ -282,7 +282,8 @@ async function readSmall(path, seen) {
 // ---- the languages. A module (tools/graph-*.mjs, listed in graph-langs.mjs) is:
 //   { id, family, ext, label(path), configNames, test: { re, stem(path), dirKey?(path) },  approx?,
 //     parse(text, path) -> [spec, kind][],  context(root, configs, files) -> ctx,
-//     resolve(from, spec, kind, env) -> string[],  miss(spec, kind, env) -> 'ext' | 'unresolved' | 'wide' | 'ignore' }
+//     resolve(from, spec, kind, env) -> string[],  miss(spec, kind, env) -> 'ext' | 'unresolved' | 'wide' | 'ignore',
+//     implicit?(from, env) -> string[]  (files the file refers to with no import statement) }
 // kinds: i import, r re-export, d dynamic, m file structure (a Rust `mod x;`, a Dart `part`: drawn as an import); p the package or namespace the file
 // declares, n a top-level name it declares, u the capitalised names it uses (these three make no edge). env = { files, dirFiles, decl, uses, ctx }:
 // the paths of the language family, by folder, the declaration index and the context. An edge is only ever made inside one family.
@@ -516,11 +517,15 @@ export async function buildGraph(root, prev = new Map(), now = Date.now, limits 
         const text = await readSmall(join(root, ...file.p.split('/')), file)
         if (text !== null) {
           const all = file.lang.parse(text, file.p)
-          if (all.length > limits.specs) {
+          // The names a file uses ('u') are what narrows its wildcard and same-package edges: a cut keeps them and drops ordinary specifiers instead.
+          const used = all.filter(one => one[1] === 'u').slice(0, 4)
+          const rest = all.filter(one => one[1] !== 'u')
+          const room = Math.max(0, limits.specs - used.length)
+          if (rest.length > room) {
             truncated.specs = true
             entry.cut = true
           }
-          entry.specs = all.slice(0, limits.specs)
+          entry.specs = [...rest.slice(0, room), ...used]
           langs[file.lang.id].read++
         } else entry.stale = true
         bytes += file.size
@@ -598,6 +603,10 @@ export async function buildGraph(root, prev = new Map(), now = Date.now, limits 
       if (miss === 'unresolved') unresolved++
       else if (miss === 'wide') wide++
       else if (miss === 'ext') nodes[from].ext++
+    }
+    // References that need no import (a Java class of the same package): the module names the files, from what the file uses.
+    if (file.lang.implicit) {
+      for (const target of file.lang.implicit(file.p, env) ?? []) if (family.files.has(target)) add(from, index.get(target), 'i')
     }
   }
 

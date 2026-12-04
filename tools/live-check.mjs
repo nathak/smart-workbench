@@ -931,6 +931,92 @@ const G = await import('./live-graph.mjs')
 }
 
 
+// ---- more languages: one mixed project through the engine, the cache of version 2, the shares of the file limit
+{
+  const proj = mkdtempSync(join(tmpdir(), 'swb-graph-langs-'))
+  const put = (rel, text) => {
+    mkdirSync(dirname(join(proj, rel)), { recursive: true })
+    writeFileSync(join(proj, rel), text)
+  }
+  put('py/pkg/__init__.py', 'from .core import run\n')
+  put('py/pkg/core.py', '"""import hidden"""\nimport os\nfrom . import util\nfrom pkg.util import helper\n')
+  put('py/pkg/util.py', 'def helper(): pass\n')
+  put('py/test_core.py', 'import pkg.core\n')
+  put('java/src/main/java/com/x/App.java', 'package com.x;\nimport com.x.util.Tool;\nimport java.util.List;\npublic class App { Helper h; }\n')
+  put('java/src/main/java/com/x/util/Tool.java', 'package com.x.util; public class Tool {}\n')
+  put('java/src/main/java/com/x/Helper.java', 'package com.x; class Helper {}\n')
+  put('java/src/test/java/com/x/AppTest.java', 'package com.x; class AppTest { }\n')
+  put('go/go.mod', 'module example.com/m\n')
+  put('go/main.go', 'package main\nimport (\n  "fmt"\n  "example.com/m/sub"\n)\n')
+  put('go/sub/s.go', 'package sub\n')
+  put('rs/Cargo.toml', '[package]\nname = "app"\n')
+  put('rs/src/main.rs', 'mod util;\nuse crate::util::f;\n')
+  put('rs/src/util.rs', 'pub fn f() {}\n')
+  put('cs/Q.cs', 'using A.B;\nnamespace Z { class Q { Repo r; } }\n')
+  put('cs/R.cs', 'namespace A.B { class Repo { } }\n')
+  put('dart/pubspec.yaml', 'name: app\n')
+  put('dart/lib/a.dart', "import 'package:app/b.dart';\n")
+  put('dart/lib/b.dart', 'class B {}\n')
+  put('c/main.c', '#include "util.h"\n#include <stdio.h>\n')
+  put('c/util.h', 'int f();\n')
+  put('web/src/a.ts', "import {a} from './b'\n")
+  put('web/src/b.ts', 'export const a = 1\n')
+  put('web/src/x.swift', 'x\n')
+  put('py/.venv/lib/site.py', 'import pkg.core\n')
+  put('py/__pycache__/core.py', 'import pkg.core\n')
+  const { graph, cache } = await G.buildGraph(proj)
+  const nameOf = i => graph.nodes[i].p
+  const has = (a, b, kind) => graph.edges.some(e => nameOf(e[0]) === a && nameOf(e[1]) === b && (kind === undefined || e[2] === kind))
+  check(has('py/pkg/core.py', 'py/pkg/util.py', 'i') && has('py/pkg/__init__.py', 'py/pkg/core.py', 'r') && has('py/test_core.py', 'py/pkg/core.py'), 'Python: relative and absolute imports, a re-export in __init__.py, a test that imports its module')
+  check(has('java/src/main/java/com/x/App.java', 'java/src/main/java/com/x/util/Tool.java') && has('java/src/main/java/com/x/App.java', 'java/src/main/java/com/x/Helper.java'), 'Java: an import, and a class of the same package that no import names')
+  check(has('java/src/test/java/com/x/AppTest.java', 'java/src/main/java/com/x/App.java', 't'), 'Java: a test belongs to the class it is named after, in the same package')
+  check(has('go/main.go', 'go/sub/s.go') && has('rs/src/main.rs', 'rs/src/util.rs') && has('cs/Q.cs', 'cs/R.cs') && has('dart/lib/a.dart', 'dart/lib/b.dart') && has('c/main.c', 'c/util.h') && has('web/src/a.ts', 'web/src/b.ts'), 'Go, Rust, C#, Dart, C and TypeScript each draw their edge')
+  const family = i => G.langOf(nameOf(i).split('/').pop())?.family
+  check(graph.edges.length > 8 && graph.edges.every(e => family(e[0]) === family(e[1])), 'no edge joins files of two language families')
+  check(!graph.nodes.some(n => /\.venv|__pycache__/.test(n.p)), 'a virtual environment and a bytecode folder are not walked')
+  check(graph.noParser?.['.swift'] === 1 && graph.langs.py.files === 4 && graph.langs.java.files === 4, 'the answer says how many files of each language it read and which ones no parser reads')
+  check(graph.approx?.c !== undefined && graph.approx?.cs !== undefined && graph.approx?.py === undefined, 'a language whose edges are a guess says so, and the others do not')
+  const text = JSON.stringify({ v: G.CACHE_VERSION, cache: [...cache] })
+  check(G.cacheFromJson(text).size === cache.size, 'the cache of version 2 is taken back whole')
+  check(G.cacheFromJson(JSON.stringify({ v: 1, cache: [...cache] })).size === 0, 'a cache of version 1 is dropped')
+  check(G.cacheFromJson(text.replace('"lang":"py"', '"lang":"go"')).size < cache.size, 'an entry whose language is not the one of its file is dropped')
+  check(G.cacheFromJson(text.replace('"i"]', '"x"]')).size < cache.size, 'an entry with a kind of specifier nobody knows is dropped')
+  const again = await G.buildGraph(proj, cache)
+  check(again.graph.edges.length === graph.edges.length && [...again.cache.values()].every(e => e.stale === false), 'a second build from the cache gives the same edges')
+
+  // The shares of the file limit: a language that sorts late is not starved by one that sorts first.
+  const crowd = mkdtempSync(join(tmpdir(), 'swb-graph-share-'))
+  const putCrowd = (rel, text) => {
+    mkdirSync(dirname(join(crowd, rel)), { recursive: true })
+    writeFileSync(join(crowd, rel), text)
+  }
+  for (let i = 0; i < 30; i++) putCrowd(`a-web/f${String(i).padStart(2, '0')}.ts`, 'export const x = 1\n')
+  for (let i = 0; i < 3; i++) putCrowd(`z-go/g${i}.go`, 'package z\n')
+  const small = await G.buildGraph(crowd, new Map(), Date.now, { ...G.LIMITS, files: 10 })
+  check(small.graph.langs.go.files === 3 && small.graph.langs.js.files === 7 && small.graph.langs.js.cut === 23 && small.graph.truncated.files === true, 'with more files than the limit the small language keeps all it has and the big one takes the rest')
+
+  // A file with more imports than the limit is cut and marked, and what it uses is kept: its same-package edge stays.
+  const cutProj = mkdtempSync(join(tmpdir(), 'swb-graph-cut-'))
+  mkdirSync(join(cutProj, 'k'), { recursive: true })
+  writeFileSync(join(cutProj, 'k', 'A.kt'), `package p\n${Array.from({ length: 2100 }, (_, i) => `import z.Q${i}`).join('\n')}\nclass A { val h = Helper() }\n`)
+  writeFileSync(join(cutProj, 'k', 'Helper.kt'), 'package p\nclass Helper\n')
+  const cutBuild = await G.buildGraph(cutProj)
+  const cutName = i => cutBuild.graph.nodes[i].p
+  check(cutBuild.graph.truncated?.specs === true && cutBuild.graph.edges.some(e => cutName(e[0]) === 'k/A.kt' && cutName(e[1]) === 'k/Helper.kt'), 'a file cut at the specifier limit is marked and keeps its same-package edge')
+  const cutAgain = await G.buildGraph(cutProj, cutBuild.cache)
+  check(cutAgain.graph.truncated?.specs === true, 'the mark of a cut file survives the cache')
+  rmSync(cutProj, { recursive: true, force: true })
+
+  // hooks/graph.ts accepts the same extensions as the engine's languages.
+  const tool = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'hooks', 'graph.ts'), 'utf8')
+  const toolExt = /const CODE_EXT = \/(.*)\/i\n/.exec(tool)
+  const names = ['a.ts', 'a.tsx', 'a.mjs', 'a.py', 'a.pyi', 'A.java', 'a.kt', 'a.go', 'a.rs', 'a.cs', 'a.dart', 'a.c', 'a.cc', 'a.cpp', 'a.cxx', 'a.c++', 'a.h', 'a.hh', 'a.hpp', 'a.hxx', 'a.h++', 'a.inl', 'a.ipp', 'a.tpp', 'a.kts', 'a.txt', 'a.swift']
+  const toolRe = toolExt ? new RegExp(toolExt[1], 'i') : null
+  check(toolRe !== null && names.every(name => (G.langOf(name) !== undefined) === toolRe.test(name)), 'the tool and the engine accept the same file extensions')
+  rmSync(proj, { recursive: true, force: true })
+  rmSync(crowd, { recursive: true, force: true })
+}
+
 // ---- the page's side of the graph: the answer is re-shaped, and the neighbours of a file come out as drawn
 {
   const graphCode = page.slice(page.indexOf('// graph:begin'), page.indexOf('// graph:end'))

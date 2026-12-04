@@ -36,7 +36,7 @@ describe('the graph answer', () => {
   })
 
   test('a file that is not in the graph says why, and a partial graph says it may exist', () => {
-    expect(graphAnswer(data(), 'src/none.ts', 1, 'both', wb(), ROOT)).toContain('not in the graph (no such JS/TS file')
+    expect(graphAnswer(data(), 'src/none.ts', 1, 'both', wb(), ROOT)).toContain('not in the graph (no such source file')
     expect(graphAnswer(graphDataOf({ ...raw, truncated: { time: true } }) as never, 'src/none.ts', 1, 'both', wb(), ROOT)).toContain('graph partial: time; it may exist')
   })
 
@@ -80,6 +80,13 @@ describe('which files may be asked about', () => {
 })
 
 describe('the engine answer is not trusted', () => {
+  test('the report of source files no parser reads keeps a five-letter extension, and drops text that is not an extension', () => {
+    const d = graphDataOf({ v: 1, nodes: [], edges: [], noParser: { '.swift': 3, '.scala': 2, '.toolong': 9, 'rb': 1, '.r': 4 }, langs: { py: { files: 2, read: 2, big: 0, cut: 0 }, 'EVIL name': { files: 1 } }, approx: { c: 'guessed\nlines', 'x y': 'no' } })
+    expect(d?.noParser).toEqual({ '.swift': 3, '.scala': 2, '.r': 4 })
+    expect(Object.keys(d?.langs ?? {})).toEqual(['py'])
+    expect(d?.approx).toEqual({ c: 'guessed lines' })
+  })
+
   test('anything but version 1 is refused; edges out of range and odd kinds are dropped; the node list is capped', () => {
     expect(graphDataOf(null)).toBeNull()
     expect(graphDataOf({ v: 2, nodes: [], edges: [] })).toBeNull()
