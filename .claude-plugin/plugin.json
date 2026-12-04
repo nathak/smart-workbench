@@ -1,6 +1,7 @@
 {
   "name": "smartworkbench",
   "version": "0.28.0",
+  "license": "MIT",
   "description": "SmartWorkbench for Claude Code: set the task contract, pin context, guard tool calls and verify the result",
   "author": {
     "name": "nathak"
