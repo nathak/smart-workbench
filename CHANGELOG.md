@@ -4,6 +4,11 @@ All notable changes to SmartWorkbench, newest first. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-04
+
+### Added
+- The MIT license: a `LICENSE` file and the `license` field of `plugin.json`.
+
 ## [0.28.0] - 2026-12-04
 
 ### Added
