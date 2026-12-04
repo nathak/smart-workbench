@@ -2241,6 +2241,7 @@ function scheduleSnapshot($: $): void {
   void (async () => {
     try {
       await $.clock.sleep(SNAPSHOT_DELAY_MS)
+      if (gen !== snapshotGen) return
       const desk = await deskFresh($)
       // Only a session the app can list (it is on the app's hub) is worth a file.
       if (!isAskable || !desk || !liveServer?.url.startsWith(`http://127.0.0.1:${desk.port}`)) return
@@ -4145,18 +4146,21 @@ async function pane($: $, els: Els, width: number, rows: number): Promise<Render
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const sessionId = await $.session.id().catch(() => undefined)
-    const key = sessionId ?? ''
     // Claude Code 2.1.334 may send session.start twice for one session (a plugin that finished loading after the session began hears it late), and older
     // versions send it once. The second one for the same session only refreshes what is safe: the start itself resets state a running loop, an open question,
     // a ledger session or a background agent depends on.
-    if (startedFor === key) {
+    // Without an id nothing says it is the same session, so every start is a whole one, as before.
+    if (sessionId !== undefined && startedFor === sessionId) {
       await startRun?.catch(() => undefined)
-      isAskable = e.isInteractive !== false
-      await registerSurface($)
+      // The first start failed meanwhile: this one does the whole start instead of leaving the session without it.
+      if (startedFor === sessionId) {
+        isAskable = e.isInteractive !== false
+        await registerSurface($)
 
-      return next(e)
+        return next(e)
+      }
     }
-    startedFor = key
+    startedFor = sessionId
     const run = (async () => {
       agentAnswers.clear()
       snapshotGen++
@@ -4221,8 +4225,8 @@ export const register: Register = on => {
     try {
       await run
     } catch (error) {
-      // A start that failed is done again by the next one.
-      startedFor = undefined
+      // A start that failed is done again by the next one (unless a newer session has begun since).
+      if (startedFor === sessionId) startedFor = undefined
       throw error
     }
 
@@ -4232,8 +4236,12 @@ export const register: Register = on => {
   // 2.1.333 also sends session.end when Claude Code restarts itself, and with the reason `unload` when this plugin is turned off or uninstalled: the next
   // start is a whole one, and an unloaded plugin stops what it started (the live view, the inbox poll, the snapshot timer).
   on('session.end', async ($, e, next) => {
-    startedFor = undefined
-    startRun = undefined
+    const ending = (e as { sessionId?: unknown }).sessionId
+    // An end that arrives late for an earlier session leaves the newer session's start alone.
+    if (typeof ending !== 'string' || ending === startedFor) {
+      startedFor = undefined
+      startRun = undefined
+    }
     if (String((e as { reason?: unknown }).reason) === 'unload') {
       inboxGen++
       snapshotGen++

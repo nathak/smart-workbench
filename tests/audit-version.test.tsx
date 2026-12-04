@@ -7,7 +7,7 @@ const AUDIT = '.claude/smartworkbench-audit.jsonl'
 const COMMAND = { origin: { kind: 'composer' }, presentation: { isFullscreen: true, columns: 160 } } as const
 const START = { cwd: CWD, surface: 'terminal', isInteractive: false } as const
 
-type Options = { version?: number; onWrite?: (event: { path: string; ifVersion?: number }) => unknown }
+type Options = { version?: number; onWrite?: (event: { path: string; text: string; ifVersion?: number }) => unknown }
 
 // A project with the audit log on. `version` is what the engine's stat says the audit file stands at (none on an engine that does not say).
 function world(on: On, options: Options = {}) {

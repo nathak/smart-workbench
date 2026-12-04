@@ -8,7 +8,7 @@ const POLICY = '.claude/smartworkbench.json'
 // The world beneath the plugin, with what a start does counted: how often the guard file was read, how many tools and commands were registered.
 function world(on: On) {
   const store: Record<string, unknown> = {}
-  const seen = { policyReads: 0, tools: 0, commands: 0, removed: 0, sessionId: 'session-a' }
+  const seen = { policyReads: 0, tools: 0, commands: 0, removed: 0, sessionId: 'session-a', noId: false }
   mock.clock(on, { now: 1000 })
   on('store.get', ($, e) => ({ value: store[e.key] }))
   on('store.set', ($, e) => {
@@ -18,7 +18,10 @@ function world(on: On) {
   on('store.keys', () => ({ value: Object.keys(store) }))
   on('session.cwd', () => ({ value: CWD }))
   on('session.root', () => ({ value: CWD }))
-  on('session.id', () => ({ value: seen.sessionId }))
+  on('session.id', () => {
+    if (seen.noId) throw new Error('no id')
+    return { value: seen.sessionId }
+  })
   on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
   on('fs.read', ($, e) => {
     if (e.path.endsWith(POLICY)) seen.policyReads++
@@ -96,4 +99,22 @@ test('a session that ended starts whole again; session.end with another reason t
   expect(seen.policyReads).toBe(once * 2)
   // The unloaded plugin ends without a live view to stop and without an error.
   await $.session.end({ reason: 'unload', sessionId: 'session-a', resume: {} } as never)
+})
+
+test('without a session id every start is a whole one', async ($, on) => {
+  const seen = world(on)
+  seen.noId = true
+  await $.session.start(START)
+  const once = seen.policyReads
+  await $.session.start(START)
+  expect(seen.policyReads).toBe(once * 2)
+})
+
+test('a late end of an earlier session leaves the newer session\'s start in place', async ($, on) => {
+  const seen = world(on)
+  await $.session.start(START)
+  const once = seen.policyReads
+  await $.session.end({ reason: 'clear', sessionId: 'session-old', resume: {} } as never)
+  await $.session.start(START)
+  expect(seen.policyReads).toBe(once)
 })
