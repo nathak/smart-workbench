@@ -10,6 +10,9 @@ import { randomBytes } from 'node:crypto'
 
 import { ack, take, writePair } from './desktop-channel.mjs'
 
+// A person's own SWB_* variables (a shared address, say) would turn a test hub into a shared one: a test sets what it needs.
+for (const name of Object.keys(process.env)) if (name.startsWith('SWB_')) delete process.env[name]
+
 const server = join(dirname(fileURLToPath(import.meta.url)), 'live.mjs')
 const dir = mkdtempSync(join(tmpdir(), 'swb-live-'))
 const feed = join(dir, '.claude', 'smartworkbench-live.jsonl')
