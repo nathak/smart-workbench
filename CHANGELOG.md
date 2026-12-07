@@ -4,6 +4,11 @@ All notable changes to SmartWorkbench, newest first. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.28.2] - 2026-12-07
+
+### Fixed
+- The live-page smoke test (`tools/live-check.mjs`) clears the person's own `SWB_*` variables first, so a shared-address setting in the shell no longer fails 15 hub checks. No change to the plugin itself.
+
 ## [0.28.1] - 2026-12-04
 
 ### Added
